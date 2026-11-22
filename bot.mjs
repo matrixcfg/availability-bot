@@ -4,7 +4,9 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, Events,
   GatewayIntentBits, MessageFlags, PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder,
 } from 'discord.js';
-import { boardContent, dayLabel, openStore, slots, tally, unavailable, weekStart } from './availability.mjs';
+import { dayLabel, openStore, slotTimestamp, slots, tally, topSlots, unavailable, weekStart, weeklyGrid } from './availability.mjs';
+import { boardPresentation } from './board.mjs';
+
 
 const { DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York',
   AVAILABILITY_DB = './data/availability.sqlite' } = process.env;
@@ -62,47 +64,44 @@ function daySelectRow(poll, customId, placeholder) {
   return new ActionRowBuilder().addComponents(menu);
 }
 
-function boardComponents(poll) {
-  const roster = new ButtonBuilder()
-    .setCustomId('avail-roster-open:' + poll.id)
-    .setLabel("See who's available")
-    .setStyle(ButtonStyle.Primary);
-  return [
-    new ActionRowBuilder().addComponents(roster),
-    daySelectRow(poll, 'avail-day:' + poll.id, 'Choose a day to set your availability'),
-  ];
+function timeLabel(poll, day, slot) {
+  return '<t:' + slotTimestamp(poll, day, slot) + ':' + (slot === slots.length - 1 ? 'f' : 't') + '>';
 }
+
 
 function dayEditor(poll, day, user, votes, warning = '') {
   const selections = new Set(votes.filter(vote => vote.day === day && vote.user === user)
     .map(vote => vote.slot));
-  const labels = [...slots, 'Unavailable'];
+  const labels = [...slots, 'Unavailable all day'];
   const buttons = labels.map((label, slot) => new ButtonBuilder()
     .setCustomId('avail-edit:' + poll.id + ':' + day + ':' + slot + ':' + user)
-    .setLabel(selections.has(slot) ? '✓ ' + label : label)
+    .setLabel(selections.has(slot) ? '\u2713 ' + label : label)
     .setStyle(selections.has(slot) ? ButtonStyle.Success : ButtonStyle.Secondary));
   const selected = labels.filter((_, slot) => selections.has(slot));
   return {
     content: [
-      '**' + dayLabel(poll.week, day) + '** · ' + poll.timezone,
-      'Pick every time you can make. Tap again to clear it.',
-      'Your availability: ' + (selected.join(', ') || 'No selection'),
+      '## ' + dayLabel(poll.week, day),
+      'Tap each time you can play. Tap it again to clear it.',
+      '**Button times:** ' + poll.timezone,
+      '**Your local times, in button order:** ' + slots.map((_, slot) => timeLabel(poll, day, slot)).join(' / '),
+      '**Your availability:** ' + (selected.join(', ') || 'No selection'),
       warning,
     ].filter(Boolean).join('\n'),
     components: [
       new ActionRowBuilder().addComponents(buttons.slice(0, 3)),
       new ActionRowBuilder().addComponents(buttons.slice(3, 6)),
       new ActionRowBuilder().addComponents(buttons[unavailable]),
+      daySelectRow(poll, 'avail-vote-day:' + poll.id + ':' + user, 'Choose another date'),
     ],
   };
 }
 
 async function refreshBoard(channel, poll, votes) {
   const message = await channel.messages.fetch(store.board(poll.id));
-  const roleLine = /^<@&\d+>\n/.exec(message.content)?.[0] || '';
+  const roleLine = /^<@&\d+>(?:\r?\n|$)/.exec(message.content)?.[0] || '';
   return message.edit({
-    content: roleLine + boardContent(poll, votes),
-    components: boardComponents(poll),
+    content: roleLine.trim() || null,
+    ...boardPresentation(poll, votes),
   });
 }
 
@@ -129,8 +128,8 @@ async function post(interaction, week) {
   if (!message) {
     const ping = !existing && role;
     message = await channel.send({
-      content: (ping ? '<@&' + role.id + '>\n' : '') + boardContent(poll, votes),
-      components: boardComponents(poll),
+      content: ping ? '<@&' + role.id + '>' : undefined,
+      ...boardPresentation(poll, votes),
       allowedMentions: { parse: [], roles: ping ? [role.id] : [] },
     });
     store.saveBoard(poll.id, message.id);
@@ -143,23 +142,21 @@ async function results(interaction, poll, day) {
   const allVotes = store.votes(poll.id);
   const days = tally(allVotes);
   if (day === null) {
-    const best = days.flatMap((times, day) => slots.map((time, slot) => ({
-      day, time, count: times[slot].length,
-    }))).filter(slot => slot.count > 0).sort((a, b) => b.count - a.count);
-    const total = new Set(allVotes.map(vote => vote.user)).size;
-    const lines = best.slice(0, 10).map(({ day, time, count }) =>
-      `• ${dayLabel(poll.week, day)} at ${time} — **${count}**`);
-    return interaction.editReply([
-      `**Week of ${poll.week} · ${poll.timezone}**`,
-      `${total} people responded.`,
-      lines.length ? '**Top slots**\n' + lines.join('\n') : 'No available slots have been selected yet.',
-      'Choose a day in `/availability results` to see who is available.',
-    ].join('\n'));
+    const lines = topSlots(days).slice(0, 10).map(({ day, slot, count }) =>
+      '- <t:' + slotTimestamp(poll, day, slot) + ':f> / **' + count + ' available**');
+    return interaction.editReply({
+      content: [
+        '**Week of ' + poll.week + '**',
+        lines.length ? '**Top slots**\n' + lines.join('\n') : 'No available slots have been selected yet.',
+      ].join('\n'),
+      components: [daySelectRow(poll, 'avail-roster-day:' + poll.id + ':' + interaction.user.id,
+        'Choose a date to see names')],
+    });
   }
-  const header = `**${dayLabel(poll.week, day)} · ${poll.timezone}**`;
-  const labels = [...slots, 'Unavailable'];
+  const header = '**' + dayLabel(poll.week, day) + ' lineup (' + poll.timezone + ')**';
+  const labels = [...slots.map((_, slot) => timeLabel(poll, day, slot)), 'Unavailable all day'];
   const lines = days[day].map((users, slot) =>
-    `**${labels[slot]} (${users.length})** · ${users.map(id => `<@${id}>`).join(', ') || '—'}`);
+    '**' + labels[slot] + ' (' + users.length + ')** ' + (users.map(id => '<@' + id + '>').join(', ') || '-'));
   const content = [header, ...lines].join('\n');
   if (content.length <= 2000) return interaction.editReply(content);
 
@@ -191,21 +188,30 @@ async function handle(interaction) {
   const dayMenu = interaction.isStringSelectMenu() && /^avail-day:(\d+)$/.exec(interaction.customId);
   const editor = interaction.isButton() &&
     /^avail-edit:(\d+):([0-6]):([0-6]):(\d+)$/.exec(interaction.customId);
+  const voteButton = interaction.isButton() && /^avail-vote-open:(\d+)$/.exec(interaction.customId);
+  const voteMenu = interaction.isStringSelectMenu() && /^avail-vote-day:(\d+):(\d+)$/.exec(interaction.customId);
   const rosterButton = interaction.isButton() && /^avail-roster-open:(\d+)$/.exec(interaction.customId);
   const rosterMenu = interaction.isStringSelectMenu() && /^avail-roster-day:(\d+):(\d+)$/.exec(interaction.customId);
-  if (!isCommand && !match && !dayMenu && !editor && !rosterButton && !rosterMenu) return;
+  if (!isCommand && !match && !dayMenu && !editor && !voteButton && !voteMenu && !rosterButton && !rosterMenu) return;
 
   if (rosterButton || rosterMenu) {
     const poll = store.poll(Number((rosterButton || rosterMenu)[1]));
     const messageId = poll && store.board(poll.id);
-    if (poll?.channel !== interaction.channelId || !messageId ||
+    if (poll?.channel !== interaction.channelId ||
         (rosterButton && messageId !== interaction.message.id) ||
         (rosterMenu && rosterMenu[2] !== interaction.user.id)) {
       return interaction.reply({ content: 'This availability control is no longer active.', flags: MessageFlags.Ephemeral });
     }
     if (rosterButton) {
       return interaction.reply({
-        content: '**Who is available?** Choose a date to see names grouped by time.',
+        content: [
+          '## Weekly availability breakdown',
+          dayLabel(poll.week, 0) + ' to ' + dayLabel(poll.week, 6),
+          '-# ' + poll.timezone + ' / 12 AM follows the displayed evening / Out = unavailable',
+          String.fromCharCode(96).repeat(3),
+          weeklyGrid(tally(store.votes(poll.id))),
+          String.fromCharCode(96).repeat(3),
+        ].join('\n'),
         components: [daySelectRow(poll, 'avail-roster-day:' + poll.id + ':' + interaction.user.id,
           'Choose a date to see results')],
         flags: MessageFlags.Ephemeral,
@@ -216,17 +222,27 @@ async function handle(interaction) {
     return results(interaction, poll, Number(interaction.values[0]));
   }
 
-  if (dayMenu || editor) {
-    const poll = store.poll(Number((dayMenu || editor)[1]));
+  if (voteButton || voteMenu || dayMenu || editor) {
+    const poll = store.poll(Number((voteButton || voteMenu || dayMenu || editor)[1]));
     const user = interaction.user.id;
     if (poll?.channel !== interaction.channelId || !store.board(poll.id) ||
-        (dayMenu && store.board(poll.id) !== interaction.message.id) ||
+        (voteMenu && voteMenu[2] !== user) ||
+        ((voteButton || dayMenu) && store.board(poll.id) !== interaction.message.id) ||
         (editor && editor[4] !== user)) {
       return interaction.reply({ content: 'This availability control is no longer active.', flags: MessageFlags.Ephemeral });
     }
-    if (dayMenu) {
+    if (voteButton) {
+      return interaction.reply({
+        content: '## Set my availability',
+        components: [daySelectRow(poll, 'avail-vote-day:' + poll.id + ':' + user,
+          'Choose a date to vote')],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    if (voteMenu || dayMenu) {
       if (!/^[0-6]$/.test(interaction.values[0])) return;
       const day = Number(interaction.values[0]);
+      if (voteMenu) return interaction.update(dayEditor(poll, day, user, store.votes(poll.id)));
       return interaction.reply({
         ...dayEditor(poll, day, user, store.votes(poll.id)), flags: MessageFlags.Ephemeral,
       });
@@ -288,6 +304,9 @@ async function handle(interaction) {
   if (sub === 'post') {
     if (!interaction.channel?.isTextBased() || interaction.channel.isThread()) {
       return interaction.editReply('Run this in a server text channel.');
+    }
+    if (!interaction.appPermissions?.has(PermissionFlagsBits.EmbedLinks)) {
+      return interaction.editReply('Grant the bot Embed Links in this channel to post the weekly card.');
     }
     return inChannel(interaction.channelId, async () => interaction.editReply(await post(interaction, week)));
   }

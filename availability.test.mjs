@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { boardContent, dayLabel, openStore, tally, unavailable, weekStart } from './availability.mjs';
+import { dayLabel, openStore, slotTimestamp, tally, unavailable, weekStart, weeklyGrid } from './availability.mjs';
+import { boardPresentation } from './board.mjs';
 
 test('upcoming Monday follows local date and rejects invalid calendar inputs', () => {
   const now = new Date('2026-11-23T02:10:00Z');
@@ -46,19 +47,35 @@ test('multiple votes, conflicting unavailable status, and restart persistence', 
   }
 });
 
-
-test('weekly board keeps the grid compact and highlights ties without counting unavailable votes', () => {
-  const poll = { week: '2026-11-23', timezone: 'America/New_York' };
-  assert.match(boardContent(poll, []), /No times selected yet/);
-  const board = boardContent(poll, [
+test('weekly card exposes both actions and highlights tied slots without counting unavailable votes', () => {
+  const poll = { id: 42, week: '2026-11-23', timezone: 'America/New_York' };
+  assert.match(boardPresentation(poll, []).embeds[0].toJSON().description, /No responses yet/);
+  const votes = [
     { day: 0, slot: 0, user: 'a' },
     { day: 1, slot: 5, user: 'a' },
+    { day: 2, slot: 1, user: 'a' },
+    { day: 2, slot: 2, user: 'a' },
     { day: 2, slot: unavailable, user: 'b' },
     { day: 2, slot: unavailable, user: 'c' },
-  ]);
-  assert.match(board, /Mon 7 PM, Tue 12 AM \(1\)/);
-  assert.match(board, /3 people responded/);
-  const grid = board.split(String.fromCharCode(96).repeat(3))[1].trim().split('\n');
+  ];
+  const board = boardPresentation(poll, votes);
+  const card = board.embeds[0].toJSON();
+  assert.match(card.description, /\+1 more tied at 1 available/);
+  assert.equal((card.description.match(/<t:/g) ?? []).length, 3);
+  assert.equal(card.footer.text, '3 members responded');
+  assert.deepEqual(board.components[0].toJSON().components.map(button => button.custom_id),
+    ['avail-vote-open:42', 'avail-roster-open:42']);
+  const grid = weeklyGrid(tally(votes)).split('\n');
   assert.equal(grid.length, 8);
   assert.ok(grid.every(line => line.length === 31));
+  assert.match(grid[3], /2$/);
+});
+
+test('localized slot times respect daylight saving changes and midnight rollover', () => {
+  const poll = { week: '2026-10-26', timezone: 'America/New_York' };
+  const iso = (day, slot) => new Date(slotTimestamp(poll, day, slot) * 1000).toISOString();
+  assert.equal(iso(5, 0), '2026-10-31T23:00:00.000Z');
+  assert.equal(iso(5, 5), '2026-11-01T04:00:00.000Z');
+  assert.equal(iso(6, 0), '2026-11-02T00:00:00.000Z');
+  assert.equal(iso(6, 5), '2026-11-02T05:00:00.000Z');
 });

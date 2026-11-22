@@ -113,30 +113,38 @@ export function tally(votes) {
   return days;
 }
 
-export function boardContent(poll, votes) {
-  const counts = tally(votes);
-  const headings = ['Day', '7p', '8p', '9p', '10p', '11p', '12a', 'Out'];
-  const width = Math.max(3, String(Math.max(...counts.flat().map(users => users.length))).length);
-  const line = (day, cells) => day.padEnd(4) + cells.map(cell => String(cell).padStart(width)).join(' ');
-  const table = [
-    line(headings[0], headings.slice(1)),
-    ...counts.map((times, day) => line(dayLabel(poll.week, day).slice(0, 3),
-      times.map(users => users.length || '-'))),
-  ].join('\n');
+export function slotTimestamp(poll, day, slot) {
+  const local = new Date(poll.week + 'T00:00:00Z');
+  local.setUTCDate(local.getUTCDate() + day);
+  local.setUTCHours(19 + slot);
+  const wall = local.getTime();
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: poll.timezone, timeZoneName: 'longOffset',
+  });
+  function offset(at) {
+    const name = formatter.formatToParts(at).find(part => part.type === 'timeZoneName').value;
+    const match = /^GMT([+-])(\d{2}):(\d{2})$/.exec(name);
+    if (!match) return 0;
+    return (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) * 60000;
+  }
+  const initial = wall - offset(wall);
+  const corrected = wall - offset(initial);
+  return Math.trunc((wall - offset(corrected) === corrected ? corrected : Math.max(initial, corrected)) / 1000);
+}
 
-  const bestCount = Math.max(...counts.flatMap(day => day.slice(0, slots.length).map(users => users.length)));
-  const best = counts.flatMap((times, day) => slots.flatMap((time, slot) =>
-    bestCount > 0 && times[slot].length === bestCount
-      ? [dayLabel(poll.week, day).slice(0, 3) + ' ' + time] : []));
-  const leaders = best.slice(0, 3).join(', ') + (best.length > 3 ? ' +' + (best.length - 3) + ' tied' : '');
-  const responses = new Set(votes.map(vote => vote.user)).size;
-  const fence = String.fromCharCode(96).repeat(3);
+export function topSlots(days) {
+  return days.flatMap((times, day) => slots.map((_, slot) => ({
+    day, slot, count: times[slot].length,
+  }))).filter(entry => entry.count > 0).sort((a, b) => b.count - a.count);
+}
+
+export function weeklyGrid(days) {
+  const headings = ['Day', '7p', '8p', '9p', '10p', '11p', '12a', 'Out'];
+  const width = Math.max(3, String(Math.max(...days.flat().map(users => users.length))).length);
+  const line = (day, cells) => day.padEnd(4) + cells.map(cell => String(cell).padStart(width)).join(' ');
+  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   return [
-    '## Availability · ' + dayLabel(poll.week, 0) + ' – ' + dayLabel(poll.week, 6),
-    '-# ' + poll.timezone + ' · 12 AM is the end of each evening · Out = unavailable',
-    fence + '\n' + table + '\n' + fence,
-    (best.length ? '**Most available**  ' + leaders + ' (' + bestCount + ')' : 'No times selected yet.'),
-    '-# ' + responses + (responses === 1 ? ' person responded' : ' people responded') +
-      ' · Use the dropdown to vote or the button to view names.',
+    line(headings[0], headings.slice(1)),
+    ...days.map((times, day) => line(weekdays[day], times.map(users => users.length || '-'))),
   ].join('\n');
 }

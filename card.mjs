@@ -18,12 +18,16 @@ export function ranges(picks) {
 
 export const responders = votes => Object.keys(votes).length;
 
-// How one answer reads in a sentence: '7–10', "can't make it" or 'no answer'.
-export const answerText = answer => answer === 'out' ? "can't make it" : answer ? ranges(answer) : 'no answer';
+// One member's hours for a day: 'all night', '7 PM only', or a range like '7–10'.
+export function hoursText(picks) {
+  if (picks.length === hours.length) return 'all night';
+  return picks.length === 1 ? hours[picks[0]] + ' only' : ranges(picks);
+}
 
-// locked is the list of members who have locked in; they get a 🔒 after their line.
-export function dayText(votes, day, listNames = true, locked = []) {
-  const lock = user => locked.includes(user) ? ' 🔒' : '';
+// How one answer reads in a sentence: hours as above, "can't make it" or 'no answer'.
+export const answerText = answer => answer === 'out' ? "can't make it" : answer ? hoursText(answer) : 'no answer';
+
+export function dayText(votes, day, listNames = true) {
   const available = [];
   const out = [];
   const counts = hours.map(() => 0);
@@ -37,8 +41,8 @@ export function dayText(votes, day, listNames = true, locked = []) {
   }
   if (!available.length && !out.length) return 'No responses yet';
   const lines = [listNames
-    ? [...available.map(([user, answer]) => '✅ <@' + user + '> ' + ranges(answer) + lock(user)),
-      ...out.map(user => '❌ <@' + user + '>' + lock(user))].join('\n')
+    ? [...available.map(([user, answer]) => '✅ <@' + user + '> ' + hoursText(answer)),
+      ...out.map(user => '❌ <@' + user + '>')].join('\n')
     : '✅ ' + available.length + ' available · ❌ ' + out.length + ' out'];
   const most = Math.max(...counts);
   if (most > 1) {
@@ -50,10 +54,16 @@ export function dayText(votes, day, listNames = true, locked = []) {
 
 // One embed field per day. Discord caps a field at 1024 characters and the embed at 6000,
 // so a week with too many names to fit falls back to counts.
+// locked, the members who have locked in, are named once in a last field.
 export function weekFields(titles, votes, locked = []) {
-  const build = listNames => titles.map((name, day) => ({ name, value: dayText(votes, day, listNames, locked) }));
-  const fields = build(true);
-  const fits = fields.every(field => field.value.length <= 1024) &&
-    fields.reduce((total, field) => total + field.name.length + field.value.length, 0) <= 5500;
-  return fits ? fields : build(false);
+  const build = listNames => titles.map((name, day) => ({ name, value: dayText(votes, day, listNames) }));
+  const names = build(true);
+  const fits = names.every(field => field.value.length <= 1024) &&
+    names.reduce((total, field) => total + field.name.length + field.value.length, 0) <= 5000;
+  const fields = fits ? names : build(false);
+  if (locked.length) {
+    const mentions = locked.map(user => '<@' + user + '>').join(' ');
+    fields.push({ name: '🔒 Locked in', value: mentions.length <= 500 ? mentions : locked.length + ' players' });
+  }
+  return fields;
 }

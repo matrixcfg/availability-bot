@@ -13,14 +13,13 @@ const mondayOf = poll => new Date(poll.monday + 'T00:00:00Z');
 export function weekCard(poll) {
   const monday = mondayOf(poll);
   const count = responders(poll.votes);
-  const locked = poll.locked ?? [];
   const answered = count === 0 ? 'No responses yet' : count === 1 ? '1 player responded' : count + ' players responded';
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle('Availability · ' + weekRange(monday))
     .setDescription('Which hours can you play, 7 PM to midnight? Tap **Your availability** and pick them for each day.')
-    .addFields(weekFields(dayTitles(monday).map(title => '📅 ' + title), poll.votes, locked))
-    .setFooter({ text: answered + (locked.length ? ' · 🔒 ' + locked.length + ' locked in' : '') });
+    .addFields(weekFields(dayTitles(monday), poll.votes, poll.locked ?? []))
+    .setFooter({ text: answered });
   const button = new ButtonBuilder().setCustomId('mine').setLabel('Your availability').setEmoji('📊')
     .setStyle(ButtonStyle.Primary);
   return { embeds: [embed], components: [new ActionRowBuilder().addComponents(button)] };

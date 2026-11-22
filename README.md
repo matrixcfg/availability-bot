@@ -9,25 +9,28 @@ Tracks which hours, 7 PM to midnight, each clan member can play in the coming we
 ```
 Availability · Nov 23 – 29
 
-📅 Monday, November 23
+Monday, November 23
 ✅ @Matt 7–10
-✅ @Canna 9–12
+✅ @Canna all night
 ❌ @Someone
-Most overlap: 9–10 (2 players)
+Most overlap: 7–10 (2 players)
 
-📅 Tuesday, November 24
+Tuesday, November 24
 No responses yet
 ...
+🔒 Locked in
+@Matt @Canna
+
 [📊 Your availability]
 ```
 
 **Your availability** opens a private picker that only you see. For each day, choose your hours from the menu or tap **Can't make it**. Every change saves immediately and the card updates. Open it again any time to change your answers.
 
-Hours are the ones you ticked, so `7–10` means 7, 8, 9 and 10 PM.
+Hours are the ones you ticked, so `7–10` means 7, 8, 9 and 10 PM. All six hours show as `all night` and a single hour as `9 PM only`.
 
 ### Locking in
 
-**Lock in my times** in the picker marks your answers as final for that week. The card shows a 🔒 next to your name. You can still change your times afterwards, but each change is posted in the channel as a reply to the card, for example `🔁 @Matt changed their locked-in time for Monday, November 23: 7–10 → 9–12`. If `ADMIN_ROLE_ID` is set, that message pings the role. Locking in cannot be undone for that week.
+**Lock in my times** in the picker marks your answers as final for that week. The card lists you under **🔒 Locked in**. You can still change your times afterwards, but each change is posted in the channel as a reply to the card, for example `🔁 @Matt changed their locked-in time for Monday, November 23: 7–10 → all night`. If `ADMIN_ROLE_ID` is set, that message pings the role. Locking in cannot be undone for that week.
 
 The week posted starts today if today is Monday, otherwise on the coming Monday.
 

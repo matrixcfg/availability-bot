@@ -19,10 +19,10 @@ test('a day lists who is available and when, who is out, and the busiest hours',
   const votes = { 1: week([0, 1, 2]), 2: week([1, 2, 5]), 3: week('out') };
   assert.equal(dayText(votes, 0), '✅ <@1> 7–9\n✅ <@2> 8–9, 12\n❌ <@3>\nMost overlap: **8–9** (2 players)');
   assert.equal(dayText(votes, 1), 'No responses yet');
-  assert.equal(dayText({ 1: week([4]) }, 0), '✅ <@1> 11');
+  assert.equal(dayText({ 1: week([4]), 2: week([0, 1, 2, 3, 4, 5]) }, 0), '✅ <@1> 11 PM only\n✅ <@2> all night\nMost overlap: **11** (2 players)');
   assert.equal(responders(votes), 3);
-  assert.equal(dayText(votes, 0, true, ['2', '3']).split('\n').slice(0, 3).join('|'), '✅ <@1> 7–9|✅ <@2> 8–9, 12 🔒|❌ <@3> 🔒');
   assert.deepEqual([[0, 1, 2, 3], 'out', null].map(answerText), ['7–10', "can't make it", 'no answer']);
+  assert.deepEqual(weekFields(['Mon'], votes, ['2', '3']).at(-1), { name: '🔒 Locked in', value: '<@2> <@3>' });
 });
 
 test('a week with too many names to fit falls back to counts', () => {
@@ -61,7 +61,7 @@ test('the card and the picker are valid Discord messages', () => {
   const embed = card.embeds[0].toJSON();
   assert.match(embed.title, /^Availability · Nov 23/);
   assert.equal(embed.fields.length, 7);
-  assert.equal(embed.fields[0].name, '📅 Monday, November 23');
+  assert.equal(embed.fields[0].name, 'Monday, November 23');
   assert.equal(embed.footer.text, '2 players responded');
   assert.equal(card.components[0].toJSON().components[0].custom_id, 'mine');
 
@@ -80,6 +80,7 @@ test('the card and the picker are valid Discord messages', () => {
   assert.deepEqual([lockButton(picker('555', poll, '7')).custom_id, lockButton(picker('555', poll, '7')).disabled], ['lock:555', false]);
   const lockedPoll = { ...poll, locked: ['7'] };
   assert.equal(lockButton(picker('555', lockedPoll, '7')).disabled, true);
-  assert.equal(weekCard(lockedPoll).embeds[0].toJSON().footer.text, '2 players responded · 🔒 1 locked in');
-  assert.match(weekCard(lockedPoll).embeds[0].toJSON().fields[0].value, /<@7> 7–8 🔒/);
+  const lockedFields = weekCard(lockedPoll).embeds[0].toJSON().fields;
+  assert.equal(lockedFields[0].value, '✅ <@7> 7–8\n❌ <@8>');
+  assert.deepEqual(lockedFields[7], { name: '🔒 Locked in', value: '<@7>' });
 });

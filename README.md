@@ -40,6 +40,16 @@ npm start
 
 Keep the process running: the button only works while the bot is online. Answers are saved in `data/availability.json`, so they survive a restart. The bot remembers the last 12 cards.
 
+## Docker
+
+With `.env` filled in, on a machine with Docker:
+
+```sh
+docker compose up -d --build
+```
+
+The token and server ID are read from `.env` at start; they are not baked into the image. Answers are kept in the `data` volume, so they survive rebuilds. `docker compose logs -f` shows the bot's output and `docker compose down` stops it.
+
 ## Options
 
 - `/availability ping:@Role` notifies a role above the card. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.

@@ -18,7 +18,12 @@ export function ranges(picks) {
 
 export const responders = votes => Object.keys(votes).length;
 
-export function dayText(votes, day, listNames = true) {
+// How one answer reads in a sentence: '7–10', "can't make it" or 'no answer'.
+export const answerText = answer => answer === 'out' ? "can't make it" : answer ? ranges(answer) : 'no answer';
+
+// locked is the list of members who have locked in; they get a 🔒 after their line.
+export function dayText(votes, day, listNames = true, locked = []) {
+  const lock = user => locked.includes(user) ? ' 🔒' : '';
   const available = [];
   const out = [];
   const counts = hours.map(() => 0);
@@ -32,8 +37,8 @@ export function dayText(votes, day, listNames = true) {
   }
   if (!available.length && !out.length) return 'No responses yet';
   const lines = [listNames
-    ? [...available.map(([user, answer]) => '✅ <@' + user + '> ' + ranges(answer)),
-      ...out.map(user => '❌ <@' + user + '>')].join('\n')
+    ? [...available.map(([user, answer]) => '✅ <@' + user + '> ' + ranges(answer) + lock(user)),
+      ...out.map(user => '❌ <@' + user + '>' + lock(user))].join('\n')
     : '✅ ' + available.length + ' available · ❌ ' + out.length + ' out'];
   const most = Math.max(...counts);
   if (most > 1) {
@@ -45,8 +50,8 @@ export function dayText(votes, day, listNames = true) {
 
 // One embed field per day. Discord caps a field at 1024 characters and the embed at 6000,
 // so a week with too many names to fit falls back to counts.
-export function weekFields(titles, votes) {
-  const build = listNames => titles.map((name, day) => ({ name, value: dayText(votes, day, listNames) }));
+export function weekFields(titles, votes, locked = []) {
+  const build = listNames => titles.map((name, day) => ({ name, value: dayText(votes, day, listNames, locked) }));
   const fields = build(true);
   const fits = fields.every(field => field.value.length <= 1024) &&
     fields.reduce((total, field) => total + field.name.length + field.value.length, 0) <= 5500;

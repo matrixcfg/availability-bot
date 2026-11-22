@@ -3,7 +3,8 @@ import { dirname } from 'node:path';
 
 const kept = 12; // weekly cards remembered; older ones stop accepting answers
 
-// Answers for every posted card, in one JSON file: { cardMessageId: { monday: 'YYYY-MM-DD', votes } }.
+// Answers for every posted card, in one JSON file: { cardMessageId: { monday: 'YYYY-MM-DD', votes, locked } }.
+// locked lists the members who have locked in their times for that card.
 export function openStore(path) {
   const polls = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   const save = () => {
@@ -14,7 +15,7 @@ export function openStore(path) {
   return {
     get: id => polls[id],
     create(id, monday) {
-      polls[id] = { monday, votes: {} };
+      polls[id] = { monday, votes: {}, locked: [] };
       const oldestFirst = Object.keys(polls).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
       for (const old of oldestFirst.slice(0, -kept)) delete polls[old];
       save();
@@ -26,6 +27,11 @@ export function openStore(path) {
       const answers = votes[user] ??= Array(7).fill(null);
       answers[day] = answer;
       if (answers.every(each => each === null)) delete votes[user];
+      save();
+    },
+    lock(id, user) {
+      const locked = polls[id].locked ??= [];
+      if (!locked.includes(user)) locked.push(user);
       save();
     },
   };

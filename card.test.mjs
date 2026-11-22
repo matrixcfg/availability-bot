@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dayText, ranges, responders, weekFields } from './card.mjs';
+import { answerText, dayText, ranges, responders, weekFields } from './card.mjs';
 import { openStore } from './store.mjs';
 import { picker, weekCard } from './views.mjs';
 
@@ -21,6 +21,8 @@ test('a day lists who is available and when, who is out, and the busiest hours',
   assert.equal(dayText(votes, 1), 'No responses yet');
   assert.equal(dayText({ 1: week([4]) }, 0), '✅ <@1> 11');
   assert.equal(responders(votes), 3);
+  assert.equal(dayText(votes, 0, true, ['2', '3']).split('\n').slice(0, 3).join('|'), '✅ <@1> 7–9|✅ <@2> 8–9, 12 🔒|❌ <@3> 🔒');
+  assert.deepEqual([[0, 1, 2, 3], 'out', null].map(answerText), ['7–10', "can't make it", 'no answer']);
 });
 
 test('a week with too many names to fit falls back to counts', () => {
@@ -41,8 +43,10 @@ test('answers are saved to disk, cleared answers drop the member, and old cards 
     store.answer('100', 'a', 0, [0, 1]);
     store.answer('100', 'b', 2, 'out');
     store.answer('100', 'b', 2, null);
+    store.lock('100', 'a');
+    store.lock('100', 'a');
     store = openStore(path);
-    assert.deepEqual(store.get('100'), { monday: '2026-11-23', votes: { a: week([0, 1]) } });
+    assert.deepEqual(store.get('100'), { monday: '2026-11-23', votes: { a: week([0, 1]) }, locked: ['a'] });
     for (let id = 101; id <= 112; id++) store.create(String(id), '2026-11-30');
     assert.equal(store.get('100'), undefined);
     assert.ok(store.get('101'));
@@ -64,10 +68,18 @@ test('the card and the picker are valid Discord messages', () => {
   const container = picker('555', poll, '7').components[0].toJSON();
   const count = part => 1 + (part.components ?? []).reduce((sum, child) => sum + count(child), 0) + (part.accessory ? 1 : 0);
   assert.ok(count(container) <= 40, 'Discord allows 40 components in a message');
-  const menus = container.components.filter(part => part.type === 1).map(row => row.components[0]);
+  const menus = container.components.filter(part => part.type === 1).map(row => row.components[0])
+    .filter(part => part.custom_id.startsWith('hours:'));
   assert.equal(menus.length, 7);
   assert.equal(menus[0].custom_id, 'hours:555:0');
   assert.deepEqual(menus[0].options.filter(option => option.default).map(option => option.label), ['7 PM', '8 PM']);
   const outButton = picker('555', poll, '8').components[0].toJSON().components[1].accessory;
   assert.deepEqual([outButton.custom_id, outButton.style], ['out:555:0', 4]);
+
+  const lockButton = view => view.components[0].toJSON().components.at(-1).components[0];
+  assert.deepEqual([lockButton(picker('555', poll, '7')).custom_id, lockButton(picker('555', poll, '7')).disabled], ['lock:555', false]);
+  const lockedPoll = { ...poll, locked: ['7'] };
+  assert.equal(lockButton(picker('555', lockedPoll, '7')).disabled, true);
+  assert.equal(weekCard(lockedPoll).embeds[0].toJSON().footer.text, '2 players responded · 🔒 1 locked in');
+  assert.match(weekCard(lockedPoll).embeds[0].toJSON().fields[0].value, /<@7> 7–8 🔒/);
 });

@@ -25,6 +25,10 @@ No responses yet
 
 Hours are the ones you ticked, so `7–10` means 7, 8, 9 and 10 PM.
 
+### Locking in
+
+**Lock in my times** in the picker marks your answers as final for that week. The card shows a 🔒 next to your name. You can still change your times afterwards, but each change is posted in the channel as a reply to the card, for example `🔁 @Matt changed their locked-in time for Monday, November 23: 7–10 → 9–12`. If `ADMIN_ROLE_ID` is set, that message pings the role. Locking in cannot be undone for that week.
+
 The week posted starts today if today is Monday, otherwise on the coming Monday.
 
 ## Setup
@@ -57,6 +61,7 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 ## Options
 
 - `/availability ping:@Role` notifies a role above the card. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
+- `ADMIN_ROLE_ID` is the role pinged when a locked-in member changes their times. The role must be mentionable, or the bot needs Mention Everyone. Leave it unset to post the change without a ping.
 - `POLL_TIMEZONE` decides what "today" is when picking the week. Default `America/New_York`.
 
 ## Files

@@ -2,15 +2,16 @@ import { fileURLToPath } from 'node:url';
 import {
   Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits, Routes, SlashCommandBuilder,
 } from 'discord.js';
-import { hours } from './card.mjs';
+import { answerText, hours } from './card.mjs';
 import { openStore } from './store.mjs';
 import { picker, weekCard } from './views.mjs';
-import { weekStart } from './week.mjs';
+import { dayTitles, weekStart } from './week.mjs';
 
-const { DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York' } = process.env;
+const { DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', ADMIN_ROLE_ID } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
 }
+if (ADMIN_ROLE_ID && !/^\d{17,20}$/.test(ADMIN_ROLE_ID)) throw new Error('ADMIN_ROLE_ID must be a role ID.');
 new Intl.DateTimeFormat('en-US', { timeZone: POLL_TIMEZONE }); // fail at startup on a bad timezone
 
 const store = openStore(fileURLToPath(new URL('./data/availability.json', import.meta.url)));
@@ -53,13 +54,30 @@ async function open(interaction) {
   return interaction.reply({ ...view, flags: view.flags | MessageFlags.Ephemeral });
 }
 
+const refresh = (interaction, pollId, poll) => interaction.channel.messages.edit(pollId, weekCard(poll))
+  .catch(error => console.error('Answer saved, card refresh failed:', error.message));
+
+// "Lock in my times" in the picker.
+async function lock(interaction) {
+  const pollId = interaction.customId.split(':')[1];
+  const poll = store.get(pollId);
+  if (!poll) return interaction.reply(ephemeral('This card is no longer taking answers.'));
+  const user = interaction.user.id;
+  if (!poll.votes[user]) return interaction.reply(ephemeral('Pick your hours for at least one day before locking in.'));
+  store.lock(pollId, user);
+  await interaction.update(picker(pollId, poll, user));
+  await refresh(interaction, pollId, poll);
+}
+
 // A change in the picker: save it, redraw the picker, then refresh the card.
+// A change made after locking in is also announced under the card, pinging the admin role if one is set.
 async function answer(interaction) {
   const [kind, pollId, dayText] = interaction.customId.split(':');
   const poll = store.get(pollId);
   if (!poll) return interaction.reply(ephemeral('This card is no longer taking answers.'));
   const day = Number(dayText);
   const user = interaction.user.id;
+  const before = poll.votes[user]?.[day] ?? null;
   let choice;
   if (kind === 'out') choice = poll.votes[user]?.[day] === 'out' ? null : 'out';
   else {
@@ -68,8 +86,16 @@ async function answer(interaction) {
   }
   store.answer(pollId, user, day, choice);
   await interaction.update(picker(pollId, poll, user));
-  await interaction.channel.messages.edit(pollId, weekCard(poll))
-    .catch(error => console.error('Answer saved, card refresh failed:', error.message));
+  await refresh(interaction, pollId, poll);
+  if (poll.locked?.includes(user) && JSON.stringify(before) !== JSON.stringify(choice)) {
+    const title = dayTitles(new Date(poll.monday + 'T00:00:00Z'))[day];
+    await interaction.channel.send({
+      content: (ADMIN_ROLE_ID ? '<@&' + ADMIN_ROLE_ID + '> ' : '') + '🔁 <@' + user + '> changed their locked-in time for **' +
+        title + '**: ' + answerText(before) + ' → ' + answerText(choice),
+      reply: { messageReference: pollId, failIfNotExists: false },
+      allowedMentions: { parse: [], roles: ADMIN_ROLE_ID ? [ADMIN_ROLE_ID] : [], repliedUser: false },
+    }).catch(error => console.error('Change saved, announcement failed:', error.message));
+  }
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
@@ -79,6 +105,7 @@ client.on(Events.InteractionCreate, interaction => {
   let action;
   if (interaction.isChatInputCommand() && interaction.commandName === 'availability') action = post;
   else if (interaction.isButton() && interaction.customId === 'mine') action = open;
+  else if (interaction.isButton() && /^lock:\d+$/.test(interaction.customId)) action = lock;
   else if (interaction.isButton() && /^out:\d+:[0-6]$/.test(interaction.customId)) action = answer;
   else if (interaction.isStringSelectMenu() && /^hours:\d+:[0-6]$/.test(interaction.customId)) action = answer;
   else return;

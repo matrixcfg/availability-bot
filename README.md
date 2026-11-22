@@ -50,6 +50,8 @@ docker compose up -d --build
 
 The token and server ID are read from `.env` at start; they are not baked into the image. Answers are kept in the `data` volume, so they survive rebuilds. `docker compose logs -f` shows the bot's output and `docker compose down` stops it.
 
+Every push to `main` on GitHub also builds the image and publishes it as `ghcr.io/matrixcfg/availability-bot:latest` (see `.github/workflows/docker.yml`). To run that instead of building locally, replace `build: .` in `compose.yaml` with `image: ghcr.io/matrixcfg/availability-bot:latest`.
+
 ## Options
 
 - `/availability ping:@Role` notifies a role above the card. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.

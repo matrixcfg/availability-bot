@@ -1,23 +1,35 @@
 # Weekly Availability Bot
 
-Posts a weekly availability check for the clan: which hours, 7 PM to midnight, each member can play.
+Tracks which hours, 7 PM to midnight, each clan member can play in the coming week.
 
 ## How it works
 
-`/availability` posts eight messages in the current channel:
+`/availability` posts one card for the week. Each day lists who is available and for which hours, who is out, and the hours with the most overlap:
 
-- One heading per day, Monday to Sunday (`Monday 11/23`), each with seven reactions: 7, 8, 9, 10, 11, 12 and ❌ (can't make it).
-- A closing line that explains the reactions, with an optional role ping.
+```
+Availability · Nov 23 – 29
 
-Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over a reaction (or long-press on mobile) to see who picked it. To change an answer, remove the reaction.
+📅 Monday, November 23
+✅ @Matt 7–10 · ✅ @Canna 9–12 · ❌ @Someone
+Most overlap: 9–10 (2 players)
 
-The week posted starts today if today is Monday, otherwise on the coming Monday. The bot stores nothing: the reactions are the record.
+📅 Tuesday, November 24
+No responses yet
+...
+[📊 Your availability]
+```
+
+**Your availability** opens a private picker that only you see. For each day, choose your hours from the menu or tap **Can't make it**. Every change saves immediately and the card updates. Open it again any time to change your answers.
+
+Hours are the ones you ticked, so `7–10` means 7, 8, 9 and 10 PM.
+
+The week posted starts today if today is Monday, otherwise on the coming Monday.
 
 ## Setup
 
 1. Install Node.js 24 or later.
 2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. No privileged intents are needed.
-3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History (plus Use External Emojis if you set custom emojis from another server).
+3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages and Embed Links.
 4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
 5. Run:
 
@@ -26,15 +38,19 @@ npm install
 npm start
 ```
 
-Leave the process running; it only needs to be online when someone runs the command.
+Keep the process running: the button only works while the bot is online. Answers are saved in `data/availability.json`, so they survive a restart. The bot remembers the last 12 cards.
 
 ## Options
 
-- `/availability ping:@Role` notifies a role in the closing line. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
+- `/availability ping:@Role` notifies a role above the card. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
 - `POLL_TIMEZONE` decides what "today" is when picking the week. Default `America/New_York`.
-- `SLOT_EMOJIS` swaps the default clock-face reactions for your own, e.g. the server's number emojis. See `.env.example`.
 
 ## Files
 
-- `bot.mjs` registers the command and posts the week.
-- `week.mjs` works out the Monday and the day headings. `npm test` checks it.
+- `bot.mjs` registers the command and handles the button and picker.
+- `views.mjs` builds the card and the picker.
+- `card.mjs` writes the card text for each day.
+- `store.mjs` saves answers to the JSON file.
+- `week.mjs` works out the Monday, the day titles and the week range.
+
+`npm test` checks everything except the live Discord connection.

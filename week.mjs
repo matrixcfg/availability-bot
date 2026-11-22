@@ -10,14 +10,18 @@ export function weekStart(timezone, now = new Date()) {
   return monday;
 }
 
-// ['Monday 11/23', ..., 'Sunday 11/29']
-export function dayHeadings(monday) {
+const addDays = (date, days) => new Date(date.getTime() + days * 86400000);
+
+// ['Monday, November 23', ..., 'Sunday, November 29']
+export function dayTitles(monday) {
   const format = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'UTC', weekday: 'long', month: 'numeric', day: 'numeric',
+    timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric',
   });
-  return Array.from({ length: 7 }, (_, offset) => {
-    const day = new Date(monday);
-    day.setUTCDate(day.getUTCDate() + offset);
-    return format.format(day).replace(',', '');
-  });
+  return Array.from({ length: 7 }, (_, offset) => format.format(addDays(monday, offset)));
+}
+
+// 'Nov 23 – 29', or 'Nov 30 – Dec 6' across a month boundary
+export function weekRange(monday) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
+    .formatRange(monday, addDays(monday, 6));
 }

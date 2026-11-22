@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dayHeadings, weekStart } from './week.mjs';
+import { dayTitles, weekRange, weekStart } from './week.mjs';
 
 const iso = date => date.toISOString().slice(0, 10);
 
@@ -16,10 +16,15 @@ test('the day is taken from the configured timezone, not UTC', () => {
   assert.equal(iso(weekStart('UTC', now)), '2026-11-30');
 });
 
-test('headings list Monday to Sunday with dates, across a year boundary', () => {
-  assert.deepEqual(dayHeadings(new Date('2026-11-23T00:00:00Z')), [
-    'Monday 11/23', 'Tuesday 11/24', 'Wednesday 11/25', 'Thursday 11/26',
-    'Friday 11/27', 'Saturday 11/28', 'Sunday 11/29',
+test('titles list Monday to Sunday with dates, across a year boundary', () => {
+  assert.deepEqual(dayTitles(new Date('2026-11-23T00:00:00Z')), [
+    'Monday, November 23', 'Tuesday, November 24', 'Wednesday, November 25', 'Thursday, November 26',
+    'Friday, November 27', 'Saturday, November 28', 'Sunday, November 29',
   ]);
-  assert.equal(dayHeadings(new Date('2026-12-28T00:00:00Z'))[6], 'Sunday 1/3');
+  assert.equal(dayTitles(new Date('2026-12-28T00:00:00Z'))[6], 'Sunday, January 3');
+});
+
+test('week range names the first and last day', () => {
+  assert.match(weekRange(new Date('2026-11-23T00:00:00Z')), /^Nov 23\s–\s29$/);
+  assert.match(weekRange(new Date('2026-11-30T00:00:00Z')), /^Nov 30\s–\sDec 6$/);
 });

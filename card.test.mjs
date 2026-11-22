@@ -39,14 +39,14 @@ test('answers are saved to disk, cleared answers drop the member, and old cards 
   const path = join(folder, 'nested', 'availability.json');
   try {
     let store = openStore(path);
-    store.create('100', '2026-11-23');
+    store.create('100', '2026-11-23', 'America/New_York');
     store.answer('100', 'a', 0, [0, 1]);
     store.answer('100', 'b', 2, 'out');
     store.answer('100', 'b', 2, null);
     store.lock('100', 'a');
     store.lock('100', 'a');
     store = openStore(path);
-    assert.deepEqual(store.get('100'), { monday: '2026-11-23', votes: { a: week([0, 1]) }, locked: ['a'] });
+    assert.deepEqual(store.get('100'), { monday: '2026-11-23', timezone: 'America/New_York', votes: { a: week([0, 1]) }, locked: ['a'] });
     for (let id = 101; id <= 112; id++) store.create(String(id), '2026-11-30');
     assert.equal(store.get('100'), undefined);
     assert.ok(store.get('101'));
@@ -61,6 +61,7 @@ test('the card and the picker are valid Discord messages', () => {
   const embed = card.embeds[0].toJSON();
   assert.match(embed.title, /^Availability · Nov 23/);
   assert.equal(embed.fields.length, 7);
+  assert.match(embed.description, /7 PM to midnight ET\? That is <t:1795478400:t> to <t:1795496400:t> your time/);
   assert.equal(embed.fields[0].name, 'Monday, November 23');
   assert.equal(embed.footer.text, '2 players responded');
   assert.equal(card.components[0].toJSON().components[0].custom_id, 'mine');
@@ -72,8 +73,12 @@ test('the card and the picker are valid Discord messages', () => {
     .filter(part => part.custom_id.startsWith('hours:'));
   assert.equal(menus.length, 7);
   assert.equal(menus[0].custom_id, 'hours:555:0');
-  assert.deepEqual(menus[0].options.filter(option => option.default).map(option => option.label), ['7 PM', '8 PM']);
-  const outButton = picker('555', poll, '8').components[0].toJSON().components[1].accessory;
+  assert.deepEqual(menus[0].options.filter(option => option.default).map(option => option.label), ['7 PM ET', '8 PM ET']);
+  assert.equal(menus[0].options[0].value, 'all');
+  const allNight = { monday: poll.monday, votes: { 7: week([0, 1, 2, 3, 4, 5]) } };
+  const allNightMenu = picker('555', allNight, '7').components[0].toJSON().components[2].components[0];
+  assert.deepEqual(allNightMenu.options.filter(option => option.default).map(option => option.value), ['all']);
+  const outButton =picker('555', poll, '8').components[0].toJSON().components[1].accessory;
   assert.deepEqual([outButton.custom_id, outButton.style], ['out:555:0', 4]);
 
   const lockButton = view => view.components[0].toJSON().components.at(-1).components[0];

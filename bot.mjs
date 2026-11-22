@@ -39,10 +39,10 @@ async function post(interaction) {
   const monday = weekStart(POLL_TIMEZONE).toISOString().slice(0, 10);
   const message = await channel.send({
     content: role ? '<@&' + role.id + '>' : undefined,
-    ...weekCard({ monday, votes: {} }),
+    ...weekCard({ monday, timezone: POLL_TIMEZONE, votes: {} }),
     allowedMentions: { parse: [], roles: role ? [role.id] : [] },
   });
-  store.create(message.id, monday);
+  store.create(message.id, monday, POLL_TIMEZONE);
   return interaction.editReply('Availability posted.');
 }
 
@@ -81,7 +81,8 @@ async function answer(interaction) {
   let choice;
   if (kind === 'out') choice = poll.votes[user]?.[day] === 'out' ? null : 'out';
   else {
-    choice = interaction.values.map(Number).filter(hour => hour in hours).sort();
+    choice = interaction.values.includes('all') ? hours.map((_, hour) => hour)
+      : interaction.values.map(Number).filter(hour => hour in hours).sort();
     if (!choice.length) choice = null;
   }
   store.answer(pollId, user, day, choice);

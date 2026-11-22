@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dayTitles, weekRange, weekStart } from './week.mjs';
+import { dayTitles, unixAt, weekRange, weekStart, zoneLabel } from './week.mjs';
 
 const iso = date => date.toISOString().slice(0, 10);
 
@@ -27,4 +27,14 @@ test('titles list Monday to Sunday with dates, across a year boundary', () => {
 test('week range names the first and last day', () => {
   assert.match(weekRange(new Date('2026-11-23T00:00:00Z')), /^Nov 23\s–\s29$/);
   assert.match(weekRange(new Date('2026-11-30T00:00:00Z')), /^Nov 30\s–\sDec 6$/);
+});
+
+test('clock hours convert from the card timezone, including across a daylight saving change', () => {
+  const at = (monday, hour, timezone) => new Date(unixAt(new Date(monday + 'T00:00:00Z'), hour, timezone) * 1000).toISOString();
+  assert.equal(at('2026-11-23', 19, 'America/New_York'), '2026-11-24T00:00:00.000Z');
+  assert.equal(at('2026-11-23', 24, 'America/New_York'), '2026-11-24T05:00:00.000Z');
+  assert.equal(at('2026-07-06', 19, 'America/New_York'), '2026-07-06T23:00:00.000Z');
+  assert.equal(at('2026-11-23', 19, 'America/Los_Angeles'), '2026-11-24T03:00:00.000Z');
+  assert.equal(at('2026-11-23', 19, 'UTC'), '2026-11-23T19:00:00.000Z');
+  assert.equal(zoneLabel('America/New_York', new Date('2026-11-23T00:00:00Z')), 'ET');
 });

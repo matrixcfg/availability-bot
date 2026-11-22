@@ -33,7 +33,7 @@ export function dayText(votes, day, listNames = true) {
   if (!available.length && !out.length) return 'No responses yet';
   const lines = [listNames
     ? [...available.map(([user, answer]) => '✅ <@' + user + '> ' + ranges(answer)),
-      ...out.map(user => '❌ <@' + user + '>')].join(' · ')
+      ...out.map(user => '❌ <@' + user + '>')].join('\n')
     : '✅ ' + available.length + ' available · ❌ ' + out.length + ' out'];
   const most = Math.max(...counts);
   if (most > 1) {

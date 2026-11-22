@@ -10,7 +10,9 @@ Tracks which hours, 7 PM to midnight, each clan member can play in the coming we
 Availability · Nov 23 – 29
 
 📅 Monday, November 23
-✅ @Matt 7–10 · ✅ @Canna 9–12 · ❌ @Someone
+✅ @Matt 7–10
+✅ @Canna 9–12
+❌ @Someone
 Most overlap: 9–10 (2 players)
 
 📅 Tuesday, November 24

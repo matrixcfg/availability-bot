@@ -17,7 +17,7 @@ test('hours are written as ranges', () => {
 
 test('a day lists who is available and when, who is out, and the busiest hours', () => {
   const votes = { 1: week([0, 1, 2]), 2: week([1, 2, 5]), 3: week('out') };
-  assert.equal(dayText(votes, 0), '✅ <@1> 7–9 · ✅ <@2> 8–9, 12 · ❌ <@3>\nMost overlap: **8–9** (2 players)');
+  assert.equal(dayText(votes, 0), '✅ <@1> 7–9\n✅ <@2> 8–9, 12\n❌ <@3>\nMost overlap: **8–9** (2 players)');
   assert.equal(dayText(votes, 1), 'No responses yet');
   assert.equal(dayText({ 1: week([4]) }, 0), '✅ <@1> 11');
   assert.equal(responders(votes), 3);

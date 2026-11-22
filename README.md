@@ -1,40 +1,40 @@
 # Weekly Availability Bot
 
-A self-hosted Discord bot for finding the best night and time for your group.
+Posts a weekly availability check for the clan: which hours, 7 PM to midnight, each member can play.
 
-## What members see
+## How it works
 
-The bot posts one NØX weekly card with a dated row for each day, live counts for every time slot, and a response count. The table uses the poll timezone and the best-overlap timestamp uses each viewer's local timezone.
+`/availability` posts eight messages in the current channel:
 
-- **Set my availability** opens a private date picker. Tap every time you can make. A checkmark indicates a selected time. Tap it again to clear it. **Unavailable all day** clears other selections for that day.
-- **See who's available** opens the full weekly count grid and a date picker. Choose a date to view names under each time and who marked themselves unavailable. Members can view this before voting.
-- The count grid and voting button labels use the poll's configured timezone. The voting view shows the corresponding times in the viewer's timezone, and individual rosters display localized timestamps. Midnight belongs to the end of the displayed evening.
+- One heading per day, Monday to Sunday (`Monday 11/23`), each with seven reactions: 7, 8, 9, 10, 11, 12 and ❌ (can't make it).
+- A closing line that explains the reactions, with an optional role ping.
 
-## Install
+Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over a reaction (or long-press on mobile) to see who picked it. To change an answer, remove the reaction.
 
-1. Install Node.js 24.17 or later. Extract this project and open a terminal in its folder.
-2. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). On its Bot page, reset the token and copy it into your local configuration. Leave privileged gateway intents off.
-3. Under Installation, enable Guild Install with the bot and applications.commands scopes. Invite it to your server. In your availability channel, grant the bot View Channel, Send Messages, Read Message History, and Embed Links. If you use the optional role ping, the role must be mentionable or the bot must have permission to mention it.
-4. Enable Developer Mode in Discord under User Settings → Advanced. Right-click your server and choose Copy Server ID.
-5. Copy .env.example to .env. Set DISCORD_TOKEN and DISCORD_GUILD_ID. Keep the token private. The default timezone is America/New_York. Use an IANA time zone name if you change it.
-6. Run the commands below. On Windows PowerShell, use npm.cmd if npm.ps1 is restricted.
+The week posted starts today if today is Monday, otherwise on the coming Monday. The bot stores nothing: the reactions are the record.
+
+## Setup
+
+1. Install Node.js 24 or later.
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. No privileged intents are needed.
+3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History (plus Use External Emojis if you set custom emojis from another server).
+4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
+5. Run:
 
 ```sh
 npm install
 npm start
 ```
 
-The bot registers its slash command with the configured server on startup. Keep one process running on a machine that stays online. The SQLite database defaults to data/availability.sqlite and retains votes and message IDs across restarts.
+Leave the process running; it only needs to be online when someone runs the command.
 
-## Commands
+## Options
 
-| Command | Behavior |
-| --- | --- |
-| /availability post | Posts the upcoming Monday-to-Sunday board in the current channel. Requires Manage Messages. |
-| /availability post week:YYYY-MM-DD ping:@Team | Posts a specific Monday's week and optionally pings a role when the board is first posted. |
-| /availability results | Privately shows the 10 highest-count slots and the total number of people who responded to the latest posted week by date. |
-| /availability results day:Friday week:YYYY-MM-DD | Privately shows who voted for each time on Friday and who marked themselves unavailable. The week option can be omitted. |
+- `/availability ping:@Role` notifies a role in the closing line. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
+- `POLL_TIMEZONE` decides what "today" is when picking the week. Default `America/New_York`.
+- `SLOT_EMOJIS` swaps the default clock-face reactions for your own, e.g. the server's number emojis. See `.env.example`.
 
-On Monday, the default post targets the following Monday. Pass today's date to post the current week. To refresh or recreate the board, rerun the post command with the same Monday and channel. When upgrading from the seven-post layout, keep your database and rerun the post command for each week you want to put on a board. Existing votes carry over and the old buttons still work. Back up the database before moving the bot to a new host. Stop the process before copying the database directory.
+## Files
 
-Run npm test to check calendar handling and vote storage locally. For a live smoke test, post in a test channel, use both buttons from desktop and mobile with two accounts, check the public counts and private results, restart the bot, and verify the board still accepts votes.
+- `bot.mjs` registers the command and posts the week.
+- `week.mjs` works out the Monday and the day headings. `npm test` checks it.

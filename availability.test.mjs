@@ -47,7 +47,7 @@ test('multiple votes, conflicting unavailable status, and restart persistence', 
   }
 });
 
-test('weekly card exposes both actions and highlights tied slots without counting unavailable votes', () => {
+test('weekly card shows every dated slot, distinguishes unavailable votes, and exposes both actions', () => {
   const poll = { id: 42, week: '2026-11-23', timezone: 'America/New_York' };
   assert.match(boardPresentation(poll, []).embeds[0].toJSON().description, /No responses yet/);
   const votes = [
@@ -60,14 +60,18 @@ test('weekly card exposes both actions and highlights tied slots without countin
   ];
   const board = boardPresentation(poll, votes);
   const card = board.embeds[0].toJSON();
-  assert.match(card.description, /\+1 more tied at 1 available/);
-  assert.equal((card.description.match(/<t:/g) ?? []).length, 3);
+  assert.match(card.description, /1 available \(3 other slots tie\)/);
+  assert.equal((card.description.match(/<t:/g) ?? []).length, 1);
   assert.equal(card.footer.text, '3 members responded');
   assert.deepEqual(board.components[0].toJSON().components.map(button => button.custom_id),
     ['avail-vote-open:42', 'avail-roster-open:42']);
-  const grid = weeklyGrid(tally(votes)).split('\n');
+  const weekGrid = weeklyGrid(poll.week, tally(votes));
+  assert.ok(card.description.includes(weekGrid));
+  const grid = weekGrid.split('\n');
   assert.equal(grid.length, 8);
-  assert.ok(grid.every(line => line.length === 31));
+  assert.ok(grid.every(line => line.length === 34));
+  assert.match(grid[1], /^Mon 11\/23\s+1\s+0/);
+  assert.match(grid[7], /^Sun 11\/29/);
   assert.match(grid[3], /2$/);
 });
 

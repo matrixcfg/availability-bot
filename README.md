@@ -4,7 +4,7 @@ A self-hosted Discord bot for finding the best night and time for your group.
 
 ## What members see
 
-The bot posts one NØX weekly card with the strongest time slots and a live response count. The card converts its featured times to each viewer's local timezone.
+The bot posts one NØX weekly card with a dated row for each day, live counts for every time slot, and a response count. The table uses the poll timezone and the best-overlap timestamp uses each viewer's local timezone.
 
 - **Set my availability** opens a private date picker. Tap every time you can make. A checkmark indicates a selected time. Tap it again to clear it. **Unavailable all day** clears other selections for that day.
 - **See who's available** opens the full weekly count grid and a date picker. Choose a date to view names under each time and who marked themselves unavailable. Members can view this before voting.

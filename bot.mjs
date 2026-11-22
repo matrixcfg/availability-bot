@@ -209,7 +209,7 @@ async function handle(interaction) {
           dayLabel(poll.week, 0) + ' to ' + dayLabel(poll.week, 6),
           '-# ' + poll.timezone + ' / 12 AM follows the displayed evening / Out = unavailable',
           String.fromCharCode(96).repeat(3),
-          weeklyGrid(tally(store.votes(poll.id))),
+          weeklyGrid(poll.week, tally(store.votes(poll.id))),
           String.fromCharCode(96).repeat(3),
         ].join('\n'),
         components: [daySelectRow(poll, 'avail-roster-day:' + poll.id + ':' + interaction.user.id,

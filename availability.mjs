@@ -138,13 +138,21 @@ export function topSlots(days) {
   }))).filter(entry => entry.count > 0).sort((a, b) => b.count - a.count);
 }
 
-export function weeklyGrid(days) {
-  const headings = ['Day', '7p', '8p', '9p', '10p', '11p', '12a', 'Out'];
-  const width = Math.max(3, String(Math.max(...days.flat().map(users => users.length))).length);
-  const line = (day, cells) => day.padEnd(4) + cells.map(cell => String(cell).padStart(width)).join(' ');
-  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export function weeklyGrid(week, days) {
+  const headings = ['7p', '8p', '9p', '10p', '11p', '12a', 'Out'];
+  const widths = headings.map((label, slot) =>
+    Math.max(label.length, ...days.map(times => String(times[slot].length).length)));
+  const line = (date, cells) => date.padEnd(10) +
+    cells.map((cell, slot) => String(cell).padStart(widths[slot])).join(' ');
+  const dateFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC', weekday: 'short', month: 'numeric', day: 'numeric',
+  });
   return [
-    line(headings[0], headings.slice(1)),
-    ...days.map((times, day) => line(weekdays[day], times.map(users => users.length || '-'))),
+    line('Date', headings),
+    ...days.map((times, day) => {
+      const date = new Date(week + 'T00:00:00Z');
+      date.setUTCDate(date.getUTCDate() + day);
+      return line(dateFormatter.format(date).replace(',', ''), times.map(users => users.length));
+    }),
   ].join('\n');
 }

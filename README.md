@@ -8,7 +8,7 @@ The bot posts one board per week. The board shows live counts for each night and
 
 Choose a day from the dropdown to open a private editor. Tap every time you can make. Selected times have a checkmark and appear in the editor's summary. Tap a selected time to clear it. Tapping Unavailable clears your times for that day, and tapping a time clears Unavailable.
 
-Select **See who’s available** in the day editor to privately view the names under each time and who marked themselves unavailable. Anyone who can use the board can open the roster, including members who have yet to vote.
+Select **See who’s available** on the weekly board and choose a date to privately view the names under each time and who marked themselves unavailable. Anyone who can use the board can open the roster, including members who have yet to vote.
 
 ## Install
 
@@ -38,5 +38,3 @@ The bot registers its slash command with the configured server on startup. Keep 
 On Monday, the default post targets the following Monday. Pass today's date to post the current week. To refresh or recreate the board, rerun the post command with the same Monday and channel. When upgrading from the seven-post layout, keep your database and rerun the post command for each week you want to put on a board. Existing votes carry over and the old buttons still work. Back up the database before moving the bot to a new host. Stop the process before copying the database directory.
 
 Run npm test to check calendar handling and vote storage locally. For a live smoke test, post in a test channel, use the day dropdown from two accounts, check the public counts and private results, restart the bot, and verify the board still accepts votes.
-
-

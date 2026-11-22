@@ -137,9 +137,6 @@ export function boardContent(poll, votes) {
     fence + '\n' + table + '\n' + fence,
     (best.length ? '**Most available**  ' + leaders + ' (' + bestCount + ')' : 'No times selected yet.'),
     '-# ' + responses + (responses === 1 ? ' person responded' : ' people responded') +
-      ' · Choose a day to vote or see who can play.',
+      ' · Use the dropdown to vote or the button to view names.',
   ].join('\n');
 }
-
-
-

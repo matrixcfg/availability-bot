@@ -52,14 +52,25 @@ function rows(poll, day, counts) {
   ];
 }
 
-function boardComponents(poll) {
+function daySelectRow(poll, customId, placeholder) {
   const menu = new StringSelectMenuBuilder()
-    .setCustomId('avail-day:' + poll.id)
-    .setPlaceholder('Choose a day to set your availability')
+    .setCustomId(customId)
+    .setPlaceholder(placeholder)
     .addOptions(...Array.from({ length: 7 }, (_, day) => ({
       label: dayLabel(poll.week, day), value: String(day),
     })));
-  return [new ActionRowBuilder().addComponents(menu)];
+  return new ActionRowBuilder().addComponents(menu);
+}
+
+function boardComponents(poll) {
+  const roster = new ButtonBuilder()
+    .setCustomId('avail-roster-open:' + poll.id)
+    .setLabel("See who's available")
+    .setStyle(ButtonStyle.Primary);
+  return [
+    new ActionRowBuilder().addComponents(roster),
+    daySelectRow(poll, 'avail-day:' + poll.id, 'Choose a day to set your availability'),
+  ];
 }
 
 function dayEditor(poll, day, user, votes, warning = '') {
@@ -70,10 +81,6 @@ function dayEditor(poll, day, user, votes, warning = '') {
     .setCustomId('avail-edit:' + poll.id + ':' + day + ':' + slot + ':' + user)
     .setLabel(selections.has(slot) ? '✓ ' + label : label)
     .setStyle(selections.has(slot) ? ButtonStyle.Success : ButtonStyle.Secondary));
-  const roster = new ButtonBuilder()
-    .setCustomId('avail-roster:' + poll.id + ':' + day + ':' + user)
-    .setLabel('See who’s available')
-    .setStyle(ButtonStyle.Primary);
   const selected = labels.filter((_, slot) => selections.has(slot));
   return {
     content: [
@@ -85,7 +92,7 @@ function dayEditor(poll, day, user, votes, warning = '') {
     components: [
       new ActionRowBuilder().addComponents(buttons.slice(0, 3)),
       new ActionRowBuilder().addComponents(buttons.slice(3, 6)),
-      new ActionRowBuilder().addComponents(buttons[unavailable], roster),
+      new ActionRowBuilder().addComponents(buttons[unavailable]),
     ],
   };
 }
@@ -184,17 +191,29 @@ async function handle(interaction) {
   const dayMenu = interaction.isStringSelectMenu() && /^avail-day:(\d+)$/.exec(interaction.customId);
   const editor = interaction.isButton() &&
     /^avail-edit:(\d+):([0-6]):([0-6]):(\d+)$/.exec(interaction.customId);
-  const roster = interaction.isButton() && /^avail-roster:(\d+):([0-6]):(\d+)$/.exec(interaction.customId);
-  if (!isCommand && !match && !dayMenu && !editor && !roster) return;
+  const rosterButton = interaction.isButton() && /^avail-roster-open:(\d+)$/.exec(interaction.customId);
+  const rosterMenu = interaction.isStringSelectMenu() && /^avail-roster-day:(\d+):(\d+)$/.exec(interaction.customId);
+  if (!isCommand && !match && !dayMenu && !editor && !rosterButton && !rosterMenu) return;
 
-  if (roster) {
-    const poll = store.poll(Number(roster[1]));
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    if (poll?.channel !== interaction.channelId || !store.board(poll.id) ||
-        roster[3] !== interaction.user.id) {
-      return interaction.editReply('This availability control is no longer active.');
+  if (rosterButton || rosterMenu) {
+    const poll = store.poll(Number((rosterButton || rosterMenu)[1]));
+    const messageId = poll && store.board(poll.id);
+    if (poll?.channel !== interaction.channelId || !messageId ||
+        (rosterButton && messageId !== interaction.message.id) ||
+        (rosterMenu && rosterMenu[2] !== interaction.user.id)) {
+      return interaction.reply({ content: 'This availability control is no longer active.', flags: MessageFlags.Ephemeral });
     }
-    return results(interaction, poll, Number(roster[2]));
+    if (rosterButton) {
+      return interaction.reply({
+        content: '**Who is available?** Choose a date to see names grouped by time.',
+        components: [daySelectRow(poll, 'avail-roster-day:' + poll.id + ':' + interaction.user.id,
+          'Choose a date to see results')],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    if (!/^[0-6]$/.test(interaction.values[0])) return;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    return results(interaction, poll, Number(interaction.values[0]));
   }
 
   if (dayMenu || editor) {
@@ -300,8 +319,3 @@ client.once(Events.ClientReady, async ready => {
 });
 
 await client.login(DISCORD_TOKEN);
-
-
-
-
-

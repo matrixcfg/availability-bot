@@ -1,40 +1,62 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dayTitles, unixAt, weekRange, weekStart, zoneLabel } from './week.mjs';
+import { heading, parseDate, rangeText, resolveDays, today } from './week.mjs';
 
-const iso = date => date.toISOString().slice(0, 10);
+const zone = 'America/New_York';
+const friday = new Date('2026-12-04T18:00:00Z'); // Friday December 4, 2026
+const iso = date => date && date.toISOString().slice(0, 10);
+const days = (start, end, now = friday) => resolveDays(start, end, zone, now).map(iso);
 
-test('week starts today on a Monday, otherwise on the coming Monday', () => {
-  assert.equal(iso(weekStart('America/New_York', new Date('2026-11-22T18:00:00Z'))), '2026-11-23'); // Sunday
-  assert.equal(iso(weekStart('America/New_York', new Date('2026-11-23T18:00:00Z'))), '2026-11-23'); // Monday
-  assert.equal(iso(weekStart('America/New_York', new Date('2026-11-24T18:00:00Z'))), '2026-11-30'); // Tuesday
+test('with no dates it posts Monday to Sunday, starting today only on a Monday', () => {
+  const week = days();
+  assert.deepEqual([week.length, week[0], week[6]], [7, '2026-12-07', '2026-12-13']);
+  assert.equal(days(null, null, new Date('2026-12-07T18:00:00Z'))[0], '2026-12-07');
+  assert.equal(days(null, null, new Date('2026-12-08T18:00:00Z'))[0], '2026-12-14');
 });
 
-test('the day is taken from the configured timezone, not UTC', () => {
-  const now = new Date('2026-11-24T02:10:00Z'); // still Monday evening in New York, already Tuesday in UTC
-  assert.equal(iso(weekStart('America/New_York', now)), '2026-11-23');
-  assert.equal(iso(weekStart('UTC', now)), '2026-11-30');
+test('today is taken from the configured timezone, not UTC', () => {
+  const now = new Date('2026-12-08T02:10:00Z'); // still Monday evening in New York, already Tuesday in UTC
+  assert.equal(iso(today(zone, now)), '2026-12-07');
+  assert.equal(iso(today('UTC', now)), '2026-12-08');
 });
 
-test('titles list Monday to Sunday with dates, across a year boundary', () => {
-  assert.deepEqual(dayTitles(new Date('2026-11-23T00:00:00Z')), [
-    'Monday, November 23', 'Tuesday, November 24', 'Wednesday, November 25', 'Thursday, November 26',
-    'Friday, November 27', 'Saturday, November 28', 'Sunday, November 29',
-  ]);
-  assert.equal(dayTitles(new Date('2026-12-28T00:00:00Z'))[6], 'Sunday, January 3');
+test('a start date alone posts seven days from it, so a week can go up in advance', () => {
+  assert.deepEqual(days('12/14'), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
+  assert.equal(days('2026-12-21')[0], '2026-12-21');
+  assert.equal(days('12/21/2026').at(-1), '2026-12-27');
 });
 
-test('week range names the first and last day', () => {
-  assert.match(weekRange(new Date('2026-11-23T00:00:00Z')), /^Nov 23\s–\s29$/);
-  assert.match(weekRange(new Date('2026-11-30T00:00:00Z')), /^Nov 30\s–\sDec 6$/);
+test('a start and end post just that range', () => {
+  assert.deepEqual(days('friday', 'sunday'), ['2026-12-04', '2026-12-05', '2026-12-06']);
+  assert.deepEqual(days('12/11', '12/13'), ['2026-12-11', '2026-12-12', '2026-12-13']);
+  assert.deepEqual(days('sat', 'sat'), ['2026-12-05']);
+  assert.deepEqual(days('12/31', '1/2'), ['2026-12-31', '2027-01-01', '2027-01-02']);
 });
 
-test('clock hours convert from the card timezone, including across a daylight saving change', () => {
-  const at = (monday, hour, timezone) => new Date(unixAt(new Date(monday + 'T00:00:00Z'), hour, timezone) * 1000).toISOString();
-  assert.equal(at('2026-11-23', 19, 'America/New_York'), '2026-11-24T00:00:00.000Z');
-  assert.equal(at('2026-11-23', 24, 'America/New_York'), '2026-11-24T05:00:00.000Z');
-  assert.equal(at('2026-07-06', 19, 'America/New_York'), '2026-07-06T23:00:00.000Z');
-  assert.equal(at('2026-11-23', 19, 'America/Los_Angeles'), '2026-11-24T03:00:00.000Z');
-  assert.equal(at('2026-11-23', 19, 'UTC'), '2026-11-23T19:00:00.000Z');
-  assert.equal(zoneLabel('America/New_York', new Date('2026-11-23T00:00:00Z')), 'ET');
+test('a date without a year takes the nearest one', () => {
+  const reference = new Date('2026-12-04T00:00:00Z');
+  assert.equal(iso(parseDate('1/4', reference)), '2027-01-04');
+  assert.equal(iso(parseDate('12/3', reference)), '2026-12-03');
+  assert.equal(iso(parseDate(' Fri ', reference)), '2026-12-04');
+  assert.equal(iso(parseDate('monday', reference)), '2026-12-07');
+});
+
+test('unusable input is refused with a reason', () => {
+  assert.throws(() => days('2/30'), /Could not read "2\/30"/);
+  assert.throws(() => days('next week'), /Could not read/);
+  assert.throws(() => days('12/3'), /Thursday 12\/3 has already passed/);
+  assert.throws(() => days('3/1'), /more than 60 days away/);
+  assert.throws(() => days(null, '12/6'), /Give a start date/);
+  assert.throws(() => days('12/10', '12/8'), /before the start/);
+  assert.throws(() => days('12/7', '12/21'), /14 days or fewer/);
+  assert.equal(days('12/7', '12/20').length, 14);
+});
+
+test('headings and the closing line name the days', () => {
+  assert.equal(heading(new Date('2026-11-30T00:00:00Z')), 'Monday 11/30');
+  assert.equal(heading(new Date('2027-01-03T00:00:00Z')), 'Sunday 1/3');
+  const range = (start, end) => rangeText(resolveDays(start, end, zone, friday));
+  assert.equal(range(), 'the week');
+  assert.equal(range('friday', 'sunday'), 'Friday 12/4 to Sunday 12/6');
+  assert.equal(range('sat', 'sat'), 'Saturday 12/5');
 });

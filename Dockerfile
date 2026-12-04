@@ -6,9 +6,5 @@ RUN npm ci --omit=dev
 
 COPY *.mjs ./
 
-# Answers are written to /app/data; mount a volume there to keep them.
-RUN mkdir data && chown node:node data
 USER node
-VOLUME /app/data
-
 CMD ["node", "bot.mjs"]

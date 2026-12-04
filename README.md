@@ -1,55 +1,56 @@
 # Weekly Availability Bot
 
-Tracks which hours, 7 PM to midnight, each clan member can play in the coming week.
+Posts the clan's availability check: which hours, 7 PM to midnight, each member can play.
 
 ## How it works
 
-`/availability` posts one card for the week. Each day lists who is available and for which hours, who is out, and the hours with the most overlap:
+`/availability` posts one message per day, each with seven reactions (7, 8, 9, 10, 11, 12 and ❌ for can't make it), then a closing line:
 
 ```
-Availability · Nov 23 – 29
+Monday 11/30
+[7] [8] [9] [10] [11] [12] [❌]
 
-Monday, November 23
-✅ @Matt 7–10
-✅ @Canna all night
-❌ @Someone
-Most overlap: 7–10 (2 players)
-
-Tuesday, November 24
-No responses yet
+Tuesday 12/1
+[7] [8] [9] [10] [11] [12] [❌]
 ...
-🔒 Locked in
-@Matt @Canna
-
-[📊 Your availability]
+@Role
+Availability is up for the week so put reacts in!!
 ```
 
-**Your availability** opens a private picker that only you see. For each day, choose your hours from the menu (**All night** at the top picks all six) or tap **Can't make it**. Every change saves immediately and the card updates. Open it again any time to change your answers.
+Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over one (or long-press on mobile) to see who picked it. The bot stores nothing: the reactions are the record.
 
-Hours are the ones you ticked, so `7–10` means 7, 8, 9 and 10 PM. All six hours show as `all night` and a single hour as `9 PM only`.
+## Choosing the days
 
-All hours are Eastern time. The card and the picker also show the 7 PM start in each viewer's own time zone (Discord converts it), so a Central member sees `6:00 PM`. Names and hours on the card stay in Eastern so everyone reads the same numbers.
+| Command | Posts |
+| --- | --- |
+| `/availability` | Monday to Sunday, starting today if today is Monday and otherwise on the coming Monday |
+| `/availability start:12/14` | Seven days from that date, so a week can go up one or two weeks ahead |
+| `/availability start:friday end:sunday` | Every day from start to end |
 
-### Locking in
+Dates can be written `12/14`, `12/14/2026`, `2026-12-14`, or as a weekday (`friday`, `fri`), which means the next one, counting today. A range can be up to 14 days and must start within the next 60 days. Add `ping:@Role` to any of these to notify a role in the closing line.
 
-**Lock in my times** in the picker marks your answers as final for that week. The card lists you under **🔒 Locked in**. You can still change your times afterwards, but each change is posted in the channel as a reply to the card, for example `🔁 @Matt changed their locked-in time for Monday, November 23: 7–10 → all night`. If `ADMIN_ROLE_ID` is set, that message pings the role. Locking in cannot be undone for that week.
-
-The week posted starts today if today is Monday, otherwise on the coming Monday.
+The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
 
 ## Setup
 
 1. Install Node.js 24 or later.
 2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. No privileged intents are needed.
-3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages and Embed Links.
+3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History.
 4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
-5. Run:
+5. Set `SLOT_EMOJIS` to the server's number emojis (see below).
+6. Run:
 
 ```sh
 npm install
 npm start
 ```
 
-Keep the process running: the button only works while the bot is online. Answers are saved in `data/availability.json`, so they survive a restart. The bot remembers the last 12 cards.
+Keep the process running; it only needs to be online when someone runs the command.
+
+## Settings
+
+- `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses clock faces and ❌.
+- `POLL_TIMEZONE` decides what "today" is when working out dates. Default `America/New_York`.
 
 ## Docker
 
@@ -59,22 +60,11 @@ With `.env` filled in, on a machine with Docker:
 docker compose up -d --build
 ```
 
-The token and server ID are read from `.env` at start; they are not baked into the image. Answers are kept in the `data` volume, so they survive rebuilds. `docker compose logs -f` shows the bot's output and `docker compose down` stops it.
+The settings are read from `.env` at start; they are not baked into the image. `docker compose logs -f` shows the bot's output and `docker compose down` stops it.
 
 Every push to `main` on GitHub also builds the image and publishes it as `ghcr.io/matrixcfg/availability-bot:latest` (see `.github/workflows/docker.yml`). To run that instead of building locally, replace `build: .` in `compose.yaml` with `image: ghcr.io/matrixcfg/availability-bot:latest`.
 
-## Options
-
-- `/availability ping:@Role` notifies a role above the card. The command is limited to members with Manage Messages by default; change that under Server Settings → Integrations.
-- `ADMIN_ROLE_ID` is the role pinged when a locked-in member changes their times. The role must be mentionable, or the bot needs Mention Everyone. Leave it unset to post the change without a ping.
-- `POLL_TIMEZONE` is the time zone the hours are in, and decides what "today" is when picking the week. Default `America/New_York`.
-
 ## Files
 
-- `bot.mjs` registers the command and handles the button and picker.
-- `views.mjs` builds the card and the picker.
-- `card.mjs` writes the card text for each day.
-- `store.mjs` saves answers to the JSON file.
-- `week.mjs` works out the Monday, the day titles and the week range.
-
-`npm test` checks everything except the live Discord connection.
+- `bot.mjs` registers the command and posts the messages and reactions.
+- `week.mjs` reads the dates and works out which days to post. `npm test` checks it.

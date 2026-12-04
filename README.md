@@ -37,7 +37,7 @@ The command is limited to members with Manage Messages by default; change that u
 2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. No privileged intents are needed.
 3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History.
 4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
-5. Set `SLOT_EMOJIS` to the server's number emojis (see below).
+5. Add two emojis to the server named `keycap_11` and `keycap_12` (Discord has no standard 11 or 12).
 6. Run:
 
 ```sh
@@ -49,7 +49,7 @@ Keep the process running; it only needs to be online when someone runs the comma
 
 ## Settings
 
-- `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses clock faces and ❌.
+- `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses 7️⃣ 8️⃣ 9️⃣ 🔟, the server emojis named `keycap_11` and `keycap_12`, and ❌.
 - `POLL_TIMEZONE` decides what "today" is when working out dates. Default `America/New_York`.
 
 ## Docker

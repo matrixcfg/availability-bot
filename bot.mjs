@@ -13,7 +13,8 @@ new Intl.DateTimeFormat('en-US', { timeZone: POLL_TIMEZONE }); // fail at startu
 // Each entry is a standard emoji, a server emoji pasted as <:name:id>, or just a server emoji's name.
 const slots = SLOT_EMOJIS
   ? SLOT_EMOJIS.split(',').map(emoji => emoji.trim())
-  : ['🕖', '🕗', '🕘', '🕙', '🕚', '🕛', '❌'];
+  // 7️⃣ 8️⃣ 9️⃣ 🔟 are standard. There is no standard 11 or 12, so those are server emojis with these names.
+  : ['7️⃣', '8️⃣', '9️⃣', '🔟', 'keycap_11', 'keycap_12', '❌'];
 if (slots.length !== 7 || slots.some(emoji => !emoji)) {
   throw new Error('SLOT_EMOJIS needs 7 comma-separated emojis: 7, 8, 9, 10, 11, 12 and unavailable.');
 }

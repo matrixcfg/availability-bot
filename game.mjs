@@ -26,6 +26,27 @@ export function parseTime(text) {
   return hour * 60 + minute;
 }
 
+// Which availability reaction covers a start time: 0 for the 7 o'clock reaction up to 5 for 12 (midnight).
+// A game starting part way through an hour uses that hour's reaction. Null outside 7pm to 12:59am.
+export function slotIndex(minutes) {
+  const hour = Math.floor(minutes / 60);
+  return hour >= 19 && hour <= 24 ? hour - 19 : null;
+}
+
+// How many players each /game size puts in the lineup. 6 is the most any game has.
+export const teamSizes = { '5v5': 5, '5v5+': 6, '6v6': 6 };
+
+// Splits the available players into a lineup of the given size and subs, at random.
+// random(n) returns a whole number from 0 to n - 1; bot.mjs passes crypto.randomInt.
+export function pickLineup(players, size, random) {
+  const shuffled = [...players];
+  for (let i = shuffled.length - 1; i > 0; i--) { // Fisher–Yates: every order is equally likely
+    const j = random(i + 1);
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return { lineup: shuffled.slice(0, size), subs: shuffled.slice(size) };
+}
+
 // '9pm', '9:30pm', 'midnight', '12:30am'
 export function timeLabel(minutes) {
   if (minutes === 24 * 60) return 'midnight';

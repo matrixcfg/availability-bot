@@ -34,24 +34,26 @@ Dates can be written `12/14`, `12/14/2026`, `2026-12-14`, or as a weekday (`frid
 `/game` puts a locked-in league game on the calendar:
 
 ```
-/game league:CBL opponent:5* date:12/12 time:10pm
-/game league:PXL opponent:EP date:friday time:midnight note:Chall
+/game league:CBL opponent:5* date:12/12 time:10pm size:6v6
+/game league:PXL opponent:EP date:friday time:midnight size:5v5 note:Chall
 ```
 
-It does two things:
+It does four things:
 
 1. **Creates a Discord event**, named like `CBL: NØX vs 5*`. It appears under Events at the top of the server, in each member's own time zone. Tapping **Interested** gets a reminder when it starts, and the event's menu has **Add to Calendar** for Google, Outlook or a phone calendar.
 2. **Opens the lineup post** in that league's schedule-lineups forum, titled like `NØX vs 5* 12/12 @ 10pm ET`, pinging the league's role, with the start time (shown in each reader's time zone) and a link to the event.
+3. **Picks the lineup from availability.** It finds that day's `/availability` post in the league's availability channel and takes everyone who reacted to the game's hour (10 for a 10pm game, 12 for midnight; a 9:30 game uses 9), leaving out anyone who also reacted ❌. `size` sets how many go in the lineup: 5 for `5v5`, 6 for `5v5+` and `6v6`. They are picked at random, and everyone else who reacted is listed as a sub; with 10 available for a 6v6, that is 6 in the lineup and 4 subs. If too few reacted, the post says how many short it is. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
+4. **Clears the post's followers 4 hours after the start.** Pinging a role in a post makes everyone in it follow the post; once the game is over the bot removes them all, so old games drop out of everyone's thread list. Anyone can still open the post, and posting in it follows it again.
 
 Times are Eastern. Midnight and times up to 5:59 AM count as the end of the given date's evening, so `date:12/4 time:midnight` is the midnight after Friday 12/4, and the title still says 12/4. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00` or `midnight`.
 
-To cancel or move a game, edit or delete the event and the post in Discord; the bot keeps no record of them.
+To cancel or move a game, edit or delete the event and the post in Discord. The bot only remembers when to clear each post's followers; a deleted post is skipped, and a moved game is still cleared 4 hours after the time first given.
 
 ## Setup
 
 1. Install Node.js 24 or later.
-2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. No privileged intents are needed.
-3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History. For `/game` it needs Create Events in the server, and View Channel, Create Posts and Send Messages in Posts in both schedule-lineups forums (they are private, so add the bot to them).
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. Under Bot, turn on **Server Members Intent**: Discord only lists a thread's followers to bots that have it.
+3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History. For `/game` it needs Create Events in the server, and View Channel, Create Posts, Send Messages in Posts and Manage Posts (to clear followers) in both schedule-lineups forums (they are private, so add the bot to them).
 4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
 5. Add two emojis to the server named `keycap_11` and `keycap_12` (Discord has no standard 11 or 12).
 6. Run:
@@ -68,8 +70,10 @@ Keep the process running; it only needs to be online when someone runs the comma
 - `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses 7️⃣ 8️⃣ 9️⃣ 🔟, the server emojis named `keycap_11` and `keycap_12`, and ❌.
 - `POLL_TIMEZONE` decides what "today" is when working out dates, and the time zone `/game` times are in. Default `America/New_York`.
 - `CBL_FORUM_ID` and `PXL_FORUM_ID` are each league's schedule-lineups forum (right-click it, Copy Channel ID). A league without one is refused by `/game`.
+- `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel, where `/availability` is posted. `/game` reads that day's post there to list who can play. Leave one unset to skip the list. Only the latest 100 messages in the channel are searched.
 - `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts, by ID or exact name. Leave one unset for no ping.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
+- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file listing which posts still need clearing. Default `data`.
 - Both commands are limited to members with Manage Messages by default; change that under Server Settings → Integrations.
 
 ## Docker
@@ -80,7 +84,7 @@ With `.env` filled in, on a machine with Docker:
 docker compose up -d --build
 ```
 
-The settings are read from `.env` at start; they are not baked into the image. `docker compose logs -f` shows the bot's output and `docker compose down` stops it.
+The settings are read from `.env` at start; they are not baked into the image. `docker compose logs -f` shows the bot's output and `docker compose down` stops it. The compose file mounts a volume at `/app/data` so `bot.db` survives updates.
 
 Every push to `main` on GitHub also builds the image and publishes it as `ghcr.io/matrixcfg/availability-bot:latest` (see `.github/workflows/docker.yml`). To run that instead of building locally, replace `build: .` in `compose.yaml` with `image: ghcr.io/matrixcfg/availability-bot:latest`.
 
@@ -89,5 +93,6 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `bot.mjs` registers both commands, posts the availability messages and reactions, and creates the game events and posts.
 - `week.mjs` reads dates and works out which days `/availability` posts.
 - `game.mjs` reads `/game` times and builds the post titles.
+- `store.mjs` keeps the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
 
-`npm test` checks `week.mjs` and `game.mjs`.
+`npm test` checks `week.mjs`, `game.mjs` and `store.mjs`.

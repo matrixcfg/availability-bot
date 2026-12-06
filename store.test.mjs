@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openStore } from './store.mjs';
+
+test('posts come due at their time, can be retried later, and go once done', () => {
+  const store = openStore(':memory:');
+  store.add('a', 1000);
+  store.add('b', 3000);
+  assert.deepEqual(store.due(999).map(row => row.threadId), []);
+  assert.deepEqual(store.due(1000).map(row => ({ ...row })), [{ threadId: 'a', tries: 0 }]);
+  store.retry('a', 5000);
+  assert.deepEqual(store.due(4000).map(row => row.threadId), ['b']);
+  assert.deepEqual(store.due(5000).map(row => ({ ...row })), [{ threadId: 'b', tries: 0 }, { threadId: 'a', tries: 1 }]);
+  store.done('a');
+  store.add('b', 9000); // scheduling the same post again replaces it
+  assert.deepEqual(store.due(8000), []);
+  store.close();
+});

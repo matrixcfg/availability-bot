@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gameTitle, parseTime, resolveGame, timeLabel, zoneLabel } from './game.mjs';
+import { randomInt } from 'node:crypto';
+import { gameTitle, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -22,6 +23,25 @@ test('times are read the way the schedule writes them', () => {
   assert.equal(hhmm('10am'), '10:00');
   assert.equal(hhmm('12pm'), '12:00');
   for (const bad of ['', 'tonight', '25:00', '9:75pm', '13pm', '0am']) assert.equal(parseTime(bad), null, bad);
+});
+
+test('a start time maps to the availability reaction for its hour', () => {
+  assert.deepEqual(['7pm', '9pm', '9:30pm', '11:59pm', 'midnight', '12:30am', '6:30pm', '1am'].map(text => slotIndex(parseTime(text))),
+    [0, 2, 2, 4, 5, 5, null, null]);
+});
+
+test('the lineup is filled to the team size and everyone else is a sub', () => {
+  const players = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+  const { lineup, subs } = pickLineup(players, teamSizes['6v6'], randomInt);
+  assert.equal(lineup.length, 6);
+  assert.equal(subs.length, 4);
+  assert.deepEqual([...lineup, ...subs].sort(), players);
+  assert.deepEqual(pickLineup(['a', 'b', 'c'], 5, randomInt).subs, []);
+  assert.deepEqual(pickLineup(['a', 'b', 'c'], 2, () => 0), { lineup: ['b', 'c'], subs: ['a'] });
+  // Each player lands in the lineup about equally often.
+  const counts = Object.fromEntries(players.map(p => [p, 0]));
+  for (let run = 0; run < 5000; run++) for (const p of pickLineup(players, 6, randomInt).lineup) counts[p]++;
+  for (const p of players) assert.ok(counts[p] > 2700 && counts[p] < 3300, p + ': ' + counts[p]);
 });
 
 test('labels round-trip', () => {

@@ -2,12 +2,16 @@ import {
   ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel,
   MessageFlags, PermissionFlagsBits, Routes, SlashCommandBuilder,
 } from 'discord.js';
-import { gameTitle, resolveGame, zoneLabel } from './game.mjs';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomInt } from 'node:crypto';
+import { gameTitle, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { openStore } from './store.mjs';
 import { heading, rangeText, resolveDays } from './week.mjs';
 
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
-  CBL_FORUM_ID, CBL_ROLE, PXL_FORUM_ID, PXL_ROLE,
+  CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
@@ -40,15 +44,22 @@ async function reactions(guild) {
   });
 }
 
-// The leagues /game can schedule for: the forum each one's game posts go in, and the role pinged in them.
+// The leagues /game can schedule for: the forum each one's game posts go in, the role pinged in them,
+// and the channel holding that league's /availability posts, used to list who said they can play.
 const leagues = {
-  CBL: { forum: CBL_FORUM_ID, role: CBL_ROLE },
-  PXL: { forum: PXL_FORUM_ID, role: PXL_ROLE },
+  CBL: { forum: CBL_FORUM_ID, role: CBL_ROLE, availability: CBL_AVAILABILITY_ID },
+  PXL: { forum: PXL_FORUM_ID, role: PXL_ROLE, availability: PXL_AVAILABILITY_ID },
 };
-for (const [league, { forum }] of Object.entries(leagues)) {
+for (const [league, { forum, availability }] of Object.entries(leagues)) {
   if (forum && !/^\d{17,20}$/.test(forum)) throw new Error(league + '_FORUM_ID must be a channel ID.');
+  if (availability && !/^\d{17,20}$/.test(availability)) throw new Error(league + '_AVAILABILITY_ID must be a channel ID.');
 }
-const gameLength = 2 * 3600000; // how long the Discord event says a game lasts
+const hour = 3600000;
+const gameLength = 2 * hour; // how long the Discord event says a game lasts
+const unfollowAfter = 4 * hour; // after the start time, everyone is removed from the lineup post
+
+mkdirSync(DATA_DIR, { recursive: true });
+const store = openStore(join(DATA_DIR, 'bot.db'));
 
 const availabilityCommand = new SlashCommandBuilder()
   .setName('availability')
@@ -71,6 +82,8 @@ const gameCommand = new SlashCommandBuilder()
   .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
   .addStringOption(option => option.setName('time')
     .setDescription('Eastern time, e.g. 9pm, 10:30pm or midnight (midnight counts as the end of that date)').setRequired(true))
+  .addStringOption(option => option.setName('size').setDescription('Team size: how many available players go in the lineup')
+    .setRequired(true).addChoices(...Object.keys(teamSizes).map(size => ({ name: size, value: size }))))
   .addStringOption(option => option.setName('note').setDescription('Shown in brackets after the opponent, e.g. Chall')
     .setMaxLength(20));
 
@@ -121,11 +134,57 @@ async function findRole(guild, setting) {
   return role;
 }
 
+// Who reacted to the game's hour on that day's availability post, leaving out anyone who also reacted ❌,
+// split at random into a lineup of the given size and subs.
+// Returns { players, line }: everyone listed, and the lines the lineup post shows (null when no channel is set).
+// Never throws, so /game goes ahead even when availability cannot be read.
+async function availablePlayers(guild, channelId, date, minutes, size) {
+  if (!channelId) return { players: [], line: null };
+  const index = slotIndex(minutes);
+  if (index === null) {
+    return { players: [], line: 'Availability only covers 7pm to midnight, so nobody is listed for ' + timeLabel(minutes) + '.' };
+  }
+  try {
+    const channel = await guild.channels.fetch(channelId);
+    const messages = await channel.messages.fetch({ limit: 100 }); // newest first, so a re-posted day wins
+    const day = messages.find(message => message.author.id === client.user.id && message.content === '## ' + heading(date));
+    if (!day) return { players: [], line: 'No availability post for ' + heading(date) + ' in <#' + channelId + '>, so nobody is listed.' };
+    const emojis = await reactions(guild);
+    // The bot added every reaction itself, so a missing one means the emoji setting no longer matches the post.
+    // Standard emojis are compared without U+FE0F, which Discord may or may not keep in a reaction's name.
+    const plain = text => text.replace(/️/g, '');
+    const who = async emoji => {
+      const reaction = typeof emoji === 'string'
+        ? day.reactions.cache.find(each => !each.emoji.id && plain(each.emoji.name) === plain(emoji))
+        : day.reactions.cache.get(emoji.id);
+      if (!reaction) throw new Error('it has no ' + emoji + ' reaction');
+      const users = await reaction.users.fetch();
+      return [...users.keys()].filter(id => id !== client.user.id);
+    };
+    const out = new Set(await who(emojis[6]));
+    const players = (await who(emojis[index])).filter(id => !out.has(id));
+    const { lineup, subs } = pickLineup(players, teamSizes[size], randomInt);
+    const mentions = ids => ids.map(id => '<@' + id + '>').join(' ');
+    const short = teamSizes[size] - lineup.length;
+    return {
+      players,
+      line: [
+        '**Lineup (' + size + ')**: ' + (lineup.length ? mentions(lineup) : 'nobody') + (short ? ' (' + short + ' short)' : ''),
+        subs.length ? '**Subs**: ' + mentions(subs) : null,
+        '-# Picked at random from ' + emojis[index] + ' on ' + day.url + ' when this was posted.',
+      ].filter(Boolean).join('\n'),
+    };
+  } catch (error) {
+    console.error('Could not read availability:', error.message);
+    return { players: [], line: 'Could not read the availability post: ' + error.message };
+  }
+}
+
 // /game: create the Discord event (calendar button and reminder), then the lineup post in that league's forum.
 async function game(interaction) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
   const league = interaction.options.getString('league', true);
-  const { forum: forumId, role: roleSetting } = leagues[league];
+  const { forum: forumId, role: roleSetting, availability } = leagues[league];
   if (!forumId) return reply('No forum is set up for ' + league + '. Set ' + league + '_FORUM_ID and restart the bot.');
   let when;
   try {
@@ -151,6 +210,8 @@ async function game(interaction) {
     return interaction.editReply('The bot needs View Channel, Create Posts and Send Messages in Posts in <#' + forum.id + '>.');
   }
   const role = await findRole(guild, roleSetting);
+  const size = interaction.options.getString('size', true);
+  const { players, line } = await availablePlayers(guild, availability, when.date, when.minutes, size);
 
   const matchup = TEAM_NAME + ' vs ' + opponent + (note ? ' (' + note + ')' : '');
   const title = gameTitle({ team: TEAM_NAME, opponent, note, ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) });
@@ -173,9 +234,10 @@ async function game(interaction) {
           (role ? '<@&' + role.id + '> ' : '') + 'Lineups!!',
           '**' + league + '** · ' + matchup,
           '<t:' + unix + ':F> (<t:' + unix + ':R>)',
+          line,
           'Tap **Interested** on the event for a reminder, or use its menu to add it to your calendar: ' + event.url,
-        ].join('\n'),
-        allowedMentions: { parse: [], roles: role ? [role.id] : [] },
+        ].filter(Boolean).join('\n'),
+        allowedMentions: { parse: [], roles: role ? [role.id] : [], users: players },
       },
     });
   } catch (error) {
@@ -184,7 +246,53 @@ async function game(interaction) {
   }
   await event.edit({ description: league + ' game: ' + matchup + '.\nLineups: ' + post.url })
     .catch(error => console.error('Post created, event description not updated:', error.message));
-  return interaction.editReply('Scheduled: [' + title + '](' + post.url + ') with an [event](' + event.url + ').');
+  store.add(post.id, when.start.getTime() + unfollowAfter);
+  const warning = forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
+    : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.';
+  return interaction.editReply('Scheduled: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
+}
+
+// Removes everyone but the bot from a lineup post, so finished games drop out of members' thread lists.
+// Archived posts are reopened for this and archived again afterwards.
+async function clearFollowers(thread) {
+  const archived = thread.archived;
+  if (archived) await thread.setArchived(false);
+  const members = await thread.members.fetch();
+  for (const id of members.keys()) {
+    if (id !== client.user.id) await thread.members.remove(id);
+  }
+  if (archived) await thread.setArchived(true);
+  return members.size;
+}
+
+const gone = new Set([10003, 10008]); // Unknown Channel, Unknown Message: the post was deleted
+let sweeping = false;
+async function sweep() {
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    for (const { threadId, tries } of store.due(Date.now())) {
+      try {
+        const thread = await client.channels.fetch(threadId);
+        if (!thread?.isThread()) throw Object.assign(new Error('not a thread'), { code: 10003 });
+        const count = await clearFollowers(thread);
+        console.log('Cleared ' + count + ' followers from "' + thread.name + '".');
+        store.done(threadId);
+      } catch (error) {
+        if (gone.has(error.code)) {
+          store.done(threadId);
+        } else if (tries >= 4) {
+          console.error('Giving up on clearing followers from ' + threadId + ':', error.message);
+          store.done(threadId);
+        } else {
+          console.error('Could not clear followers from ' + threadId + ', trying again in an hour:', error.message);
+          store.retry(threadId, Date.now() + hour);
+        }
+      }
+    }
+  } finally {
+    sweeping = false;
+  }
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
@@ -208,6 +316,9 @@ client.once(Events.ClientReady, async ready => {
       body: [availabilityCommand.toJSON(), gameCommand.toJSON()],
     });
     console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game.`);
+    const check = () => sweep().catch(error => console.error('Follower check failed:', error));
+    check();
+    setInterval(check, 5 * 60000);
   } catch (error) {
     console.error('Command registration failed:', error);
     client.destroy();

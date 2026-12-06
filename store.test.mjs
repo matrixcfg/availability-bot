@@ -52,6 +52,7 @@ test('nudges are remembered per week until their week is over', () => {
     [{ kind: 'sunday', messageId: '5' }, { kind: 'wednesday', messageId: null }]);
   assert.deepEqual(store.nudges('other', '2026-12-14'), []);
   assert.deepEqual(store.oldNudges('c', '2026-12-14'), ['4']);
+  assert.deepEqual(store.liveNudges('c', '2026-12-14'), [{ monday: '2026-12-14', kind: 'sunday', messageId: '5' }]);
   store.dropOldNudges('c', '2026-12-14');
   assert.deepEqual(store.oldNudges('c', '2026-12-21'), ['5']);
   assert.deepEqual(store.nudges('c', '2026-12-07'), []);

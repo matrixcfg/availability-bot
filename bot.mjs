@@ -255,36 +255,19 @@ async function rotate() {
   }
 }
 
-// Pings the league's players (members with its role) who have not reacted on any day of the week a nudge is due
-// for: Sunday evening for the coming week, Wednesday evening for this one (nudgeDue, week.mjs). The week's posts are
-// the bot's (as recorded) and any a member posted by hand among the latest 100 messages. Each nudge is sent once;
-// Wednesday's replaces Sunday's, and a nudge is removed once its week is over (keepFrom, as the rotation keeps).
-// Returns how many were pinged, or null when none was due.
-async function nudge(channel, role, keepFrom) {
-  const before = keepFrom.toISOString().slice(0, 10);
-  for (const id of store.oldNudges(channel.id, before)) {
-    await channel.messages.delete(id).catch(error => {
-      if (error.code !== 10008) throw error;
-    });
-  }
-  store.dropOldNudges(channel.id, before);
-
-  const due = nudgeDue(POLL_TIMEZONE);
-  if (!due || !role) return null;
-  const monday = due.monday.toISOString().slice(0, 10);
-  const sent = store.nudges(channel.id, monday);
-  if (sent.some(each => each.kind === due.kind)) return null;
-
+// The day posts of the week starting on monday (a Date): the bot's (as recorded) and any day post, the bot's or a
+// member's, among the channel's latest 100 messages. Returns a Map of message ID to message; empty when the week is not up.
+async function weekMessages(channel, monday) {
+  const slotOf = await slotReader(channel.guild);
+  const recent = [...(await channel.messages.fetch({ limit: 100 })).values()];
   const posts = new Map();
-  for (const id of store.weeks(channel.id).find(each => each.monday === monday)?.messageIds ?? []) {
-    const message = await channel.messages.fetch(id).catch(error => {
+  for (const id of store.weeks(channel.id).find(each => each.monday === monday.toISOString().slice(0, 10))?.messageIds ?? []) {
+    const message = recent.find(each => each.id === id) ?? await channel.messages.fetch(id).catch(error => {
       if (error.code === 10008) return null; // deleted
       throw error;
     });
     if (message) posts.set(message.id, message);
   }
-  const slotOf = await slotReader(channel.guild);
-  const recent = [...(await channel.messages.fetch({ limit: 100 })).values()];
   const records = recent.map(message => ({
     id: message.id,
     mine: message.author.id === client.user.id,
@@ -294,12 +277,12 @@ async function nudge(channel, role, keepFrom) {
       return slot !== null && slot < 6;
     }),
   }));
-  for (const id of weekPosts(records, due.monday, today(POLL_TIMEZONE))) posts.set(id, recent.find(message => message.id === id));
-  if (!posts.size) return null; // the week is not up
-  // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
-  if (Date.now() - Math.min(...[...posts.values()].map(message => message.createdTimestamp)) < 6 * 3600000) return null;
+  for (const id of weekPosts(records, monday, today(POLL_TIMEZONE))) posts.set(id, recent.find(message => message.id === id));
+  return posts;
+}
 
-  // Everyone who reacted with anything on any of the week's posts.
+// Everyone who reacted with anything on any of the given posts.
+async function reactedTo(posts) {
   const reacted = new Set();
   for (const message of posts.values()) {
     for (const reaction of message.reactions.cache.values()) {
@@ -311,16 +294,50 @@ async function nudge(channel, role, keepFrom) {
       }
     }
   }
-  // Listing members needs Server Members Intent turned on in the Developer Portal (not in the client's intents).
+  return reacted;
+}
+
+// The member IDs with the role, bots left out. Listing members needs Server Members Intent turned on in the
+// Developer Portal (not in the client's intents).
+async function rolePlayers(guild, role) {
   const players = [];
   for (let after = '0'; ;) {
-    const page = await channel.guild.members.list({ limit: 1000, after });
+    const page = await guild.members.list({ limit: 1000, after });
     for (const member of page.values()) if (!member.user.bot && member.roles.cache.has(role.id)) players.push(member.id);
     if (page.size < 1000) break;
     after = page.lastKey();
   }
+  return players;
+}
 
-  const message = nudgeMessage(players, reacted, weekText(due.monday), role.name);
+// Pings the league's players (members with its role) who have not reacted on any day of the week a nudge is due
+// for: Sunday evening for the coming week, Wednesday evening for this one (nudgeDue, week.mjs). Each nudge is sent
+// once; Wednesday's replaces Sunday's, and a nudge is removed once its week is over (keepFrom, as the rotation keeps).
+// In between, the nudge that is up drops each player as they react, and goes once all of them have.
+// Returns how many were pinged, or null when none was due.
+async function nudge(channel, role, keepFrom) {
+  const before = keepFrom.toISOString().slice(0, 10);
+  for (const id of store.oldNudges(channel.id, before)) {
+    await channel.messages.delete(id).catch(error => {
+      if (error.code !== 10008) throw error;
+    });
+  }
+  store.dropOldNudges(channel.id, before);
+  if (!role) return null;
+  await refreshNudges(channel, role, before);
+
+  const due = nudgeDue(POLL_TIMEZONE);
+  if (!due) return null;
+  const monday = due.monday.toISOString().slice(0, 10);
+  const sent = store.nudges(channel.id, monday);
+  if (sent.some(each => each.kind === due.kind)) return null;
+
+  const posts = await weekMessages(channel, due.monday);
+  if (!posts.size) return null; // the week is not up
+  // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
+  if (Date.now() - Math.min(...[...posts.values()].map(message => message.createdTimestamp)) < 6 * 3600000) return null;
+
+  const message = nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(posts), weekText(due.monday), role.name);
   let messageId = null;
   if (message) {
     const posted = await channel.send({ content: message.content, allowedMentions: { users: message.missing.slice(0, 100) } });
@@ -329,6 +346,33 @@ async function nudge(channel, role, keepFrom) {
   for (const each of sent) if (each.messageId) await channel.messages.delete(each.messageId).catch(() => {});
   store.saveNudge(channel.id, monday, due.kind, messageId);
   return message ? message.missing.length : 0;
+}
+
+// Redraws each nudge that is up (for weeks from keepFrom, a '2026-12-07' key) without the players who have reacted
+// since, and removes it once all of them have. An edit pings nobody. The reactions are only read again when the
+// week's reaction counts have changed since the last look, so a quiet week costs one fetch every few minutes.
+const nudgeLooks = new Map(); // nudge message ID -> the reaction counts it was last drawn for
+async function refreshNudges(channel, role, keepFrom) {
+  for (const { monday, kind, messageId } of store.liveNudges(channel.id, keepFrom)) {
+    const posts = await weekMessages(channel, new Date(monday + 'T00:00:00Z'));
+    const look = [...posts.values()].map(post => post.id + ':' + post.reactions.cache.map(r => r.count).join(',')).join(' ');
+    if (nudgeLooks.get(messageId) === look) continue;
+    const shown = await channel.messages.fetch(messageId).catch(error => {
+      if (error.code === 10008) return null; // deleted by hand
+      throw error;
+    });
+    const pinged = shown ? [...shown.content.matchAll(/<@!?(\d+)>/g)].map(match => match[1]) : [];
+    const message = shown && nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(posts),
+      weekText(new Date(monday + 'T00:00:00Z')), role.name, pinged);
+    if (!message) {
+      if (shown) await shown.delete().catch(() => {});
+      store.saveNudge(channel.id, monday, kind, null);
+      nudgeLooks.delete(messageId);
+      continue;
+    }
+    if (message.content !== shown.content) await shown.edit({ content: message.content, allowedMentions: { parse: [] } });
+    nudgeLooks.set(messageId, look);
+  }
 }
 
 // A role setting is an ID or a role name. Returns null when none is set.

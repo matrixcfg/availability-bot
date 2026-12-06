@@ -27,7 +27,7 @@ So the channel holds one week, or two from Saturday noon to Monday noon. A week 
 
 The bot checks every 5 minutes, so it catches up after a restart. If it was offline over Saturday noon, the week goes up as soon as it is back.
 
-A nudge pings only players who reacted to nothing that week; any reaction on any day (an hour or ❌) counts. It needs the league's role (`CBL_ROLE`, `PXL_ROLE`) and **Server Members Intent**, It works the same for a week a member posted by hand: their day posts (naming the dates, with hour reactions) are read like the bot's. Nobody missing means no message. A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first. A nudge comes down with its week on Monday at noon.
+A nudge pings only players who reacted to nothing that week; any reaction on any day (an hour or ❌) counts. It needs the league's role (`CBL_ROLE`, `PXL_ROLE`) and **Server Members Intent**, It works the same for a week a member posted by hand: their day posts (naming the dates, with hour reactions) are read like the bot's. Nobody missing means no message. A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first. While a nudge is up, it drops each player's name once they react (the edit pings nobody), and it is removed once everyone it named has reacted. Otherwise it comes down with its week on Monday at noon.
 
 `/availability` does the same by hand, in any channel: it posts a week if it is not up yet and removes the bot's posts for weeks that are over.
 

@@ -91,3 +91,9 @@ test('a week is found by its day posts: the bot\'s by heading, members\' by date
   ];
   assert.deepEqual(weekPosts(messages, monday, monday), ['a', 'b', 'e']);
 });
+
+test('a nudge already up only loses names as players react, never gains them', () => {
+  const redrawn = nudgeMessage(['1', '2', '3', '4'], new Set(['1']), 'week', 'NØX', ['1', '3']);
+  assert.deepEqual(redrawn.missing, ['3']); // 4 joined the role later and was never pinged
+  assert.equal(nudgeMessage(['1', '3'], new Set(['1', '3']), 'week', 'NØX', ['1', '3']), null);
+});

@@ -23,9 +23,10 @@ export const weekPosts = (messages, monday, reference) => messages.filter(messag
 
 // The nudge under a week for the league's players who have not reacted on any of its days.
 // players: the member IDs with the league role; reacted: a Set of the member IDs who reacted on any day.
+// pinged: when redrawing a nudge already up, the players it named, so it only ever loses names.
 // Returns { missing, content }, or null when everyone has reacted.
-export function nudgeMessage(players, reacted, weekLabel, roleName) {
-  const missing = players.filter(id => !reacted.has(id));
+export function nudgeMessage(players, reacted, weekLabel, roleName, pinged = players) {
+  const missing = players.filter(id => pinged.includes(id) && !reacted.has(id));
   if (!missing.length) return null;
   return {
     missing,

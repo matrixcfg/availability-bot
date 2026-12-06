@@ -36,7 +36,9 @@ export function openStore(file) {
   )`);
   const getNudges = db.prepare('SELECT kind, message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday = ? ORDER BY kind');
   const saveNudge = db.prepare('INSERT OR REPLACE INTO availability_nudge (channel_id, monday, kind, message_id) VALUES (?, ?, ?, ?)');
-  const getOldNudges = db.prepare('SELECT message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday < ? AND message_id IS NOT NULL');
+  const getLiveNudges = db.prepare(`SELECT monday, kind, message_id AS messageId FROM availability_nudge
+    WHERE channel_id = ? AND monday >= ? AND message_id IS NOT NULL ORDER BY monday, kind`);
+  const getOldNudges =db.prepare('SELECT message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday < ? AND message_id IS NOT NULL');
   const dropOldNudges = db.prepare('DELETE FROM availability_nudge WHERE channel_id = ? AND monday < ?');
   // The Twitch channels whose go-live posts the bot makes, and each one's current live post.
   db.exec(`CREATE TABLE IF NOT EXISTS twitch_streamer (
@@ -97,6 +99,8 @@ export function openStore(file) {
     // [{ kind, messageId }]: the nudges sent under that week
     nudges: (channelId, monday) => getNudges.all(channelId, monday).map(row => ({ ...row })),
     saveNudge: (channelId, monday, kind, messageId = null) => { saveNudge.run(channelId, monday, kind, messageId); },
+    // [{ monday, kind, messageId }]: the nudges up for weeks from the given Monday on
+    liveNudges: (channelId, from) => getLiveNudges.all(channelId, from).map(row => ({ ...row })),
     // The message IDs of nudges for weeks before the given Monday, so they can be removed
     oldNudges: (channelId, before) => getOldNudges.all(channelId, before).map(row => row.messageId),
     dropOldNudges: (channelId, before) => { dropOldNudges.run(channelId, before); },

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameTitle, googleCalendarUrl, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -55,6 +55,24 @@ test('the Google Calendar link carries the game in UTC', () => {
   assert.equal(url.searchParams.get('text'), 'CBL: NØX vs 5*');
   assert.equal(url.searchParams.get('dates'), '20261206T030000Z/20261206T050000Z');
   assert.equal(url.searchParams.get('details'), 'Lineup: https://discord.com/channels/1/2');
+});
+
+test('the calendar file holds the game, escaped and folded the way calendar apps expect', () => {
+  const ics = icsEvent({
+    uid: 'event-1@availability-bot', title: 'CBL: NØX vs 5*, Chall', now,
+    start: new Date('2026-12-13T03:00:00Z'), end: new Date('2026-12-13T05:00:00Z'),
+    details: 'Line one\nEvent: https://discord.com/events/1573814658438139976/1575999999999999999 with a long tail of text',
+  });
+  const lines = ics.split('\r\n');
+  assert.equal(lines.at(-1), ''); // ends with a line break
+  assert.ok(lines.every(line => Buffer.byteLength(line) <= 75));
+  const unfolded = ics.replace(/\r\n /g, '');
+  assert.match(unfolded, /^BEGIN:VCALENDAR\r\n/);
+  assert.match(unfolded, /\r\nDTSTART:20261213T030000Z\r\nDTEND:20261213T050000Z\r\n/);
+  assert.match(unfolded, /\r\nSUMMARY:CBL: NØX vs 5\*\\, Chall\r\n/);
+  assert.match(unfolded, /\r\nDESCRIPTION:Line one\\nEvent: https:\/\/discord\.com\/events\/\d+\/\d+ with a long tail of text\r\n/);
+  assert.match(unfolded, /\r\nTRIGGER:-PT30M\r\n/);
+  assert.doesNotMatch(unfolded, /LOCATION/);
 });
 
 test('reactions are read as hours whoever made the post', () => {

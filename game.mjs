@@ -40,6 +40,46 @@ export function googleCalendarUrl({ title, start, end, details, location }) {
   return 'https://calendar.google.com/calendar/render?' + query;
 }
 
+// A calendar file (.ics) for the game. Opening one on a phone offers to add the event to its calendar app,
+// with a reminder 30 minutes before. uid must be unique to the game; now is when the file was made.
+export function icsEvent({ uid, title, start, end, details, location, now = new Date() }) {
+  const stamp = date => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const text = value => value.replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n');
+  const lines = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//availability-bot//EN', 'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    'UID:' + uid,
+    'DTSTAMP:' + stamp(now),
+    'DTSTART:' + stamp(start),
+    'DTEND:' + stamp(end),
+    'SUMMARY:' + text(title),
+    details ? 'DESCRIPTION:' + text(details) : null,
+    location ? 'LOCATION:' + text(location) : null,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text(title), 'TRIGGER:-PT30M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].filter(Boolean);
+  return lines.map(foldLine).join('\r\n') + '\r\n';
+}
+
+// Calendar files allow at most 75 bytes per line; longer lines continue on the next line after a space.
+function foldLine(line) {
+  const parts = [];
+  let current = '';
+  let bytes = 0;
+  for (const char of line) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > (parts.length ? 74 : 75)) {
+      parts.push(current);
+      current = '';
+      bytes = 0;
+    }
+    current += char;
+    bytes += size;
+  }
+  parts.push(current);
+  return parts.join('\r\n ');
+}
+
 // How many players each /game size puts in the lineup. 6 is the most any game has.
 export const teamSizes = { '5v5': 5, '5v5+': 6, '6v6': 6 };
 

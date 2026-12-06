@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
   SlashCommandBuilder,
 } from 'discord.js';
@@ -7,7 +7,7 @@ import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayer
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameTitle, googleCalendarUrl, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { openStore } from './store.mjs';
 import { heading, rangeText, resolveDays } from './week.mjs';
 
@@ -255,13 +255,20 @@ async function game(interaction) {
     entityMetadata: { location: (league + ' · ' + matchup).slice(0, 100) },
     description: league + ' game: ' + matchup + '.',
   });
-  const calendar = googleCalendarUrl({
-    title: league + ': ' + matchup,
+  const game = {
+    title: tag + league + ': ' + matchup,
     start: when.start,
     end: new Date(when.start.getTime() + gameLength),
     details: league + ' game: ' + matchup + '. Lineup in #' + forum.name + ' on Discord. Event: ' + event.url,
     location: league + ' · ' + matchup,
-  });
+  };
+  const calendar = googleCalendarUrl(game);
+  // On a phone the Google link opens Discord's browser, signed out of Google, so the post also carries a calendar
+  // file: opening it offers to add the game to the phone's own calendar. Edits to the post keep the file.
+  const canAttach = forum.permissionsFor(me).has(PermissionFlagsBits.AttachFiles);
+  const files = canAttach
+    ? [new AttachmentBuilder(Buffer.from(icsEvent({ ...game, uid: event.id + '@availability-bot' })), { name: 'add-to-calendar.ics' })]
+    : [];
   // The post's title already names the matchup, so the message keeps to the time, the players and the links.
   // Links are wrapped in <> so Discord adds no preview cards under the post.
   const saved = {
@@ -269,7 +276,8 @@ async function game(interaction) {
     quiet,
     head: (quiet ? '**[TEST]** No one is notified about this post.\n' : '')
       + '**Lineups!!** ' + (role ? '<@&' + role.id + '>' : '') + '\n**' + league + '** · <t:' + unix + ':F> (<t:' + unix + ':R>)',
-    foot: '-# ' + [source, '📅 [Google Calendar](<' + calendar + '>)', '[Discord event](<' + event.url + '>)']
+    foot: '-# ' + [source, '📅 ' + (canAttach ? 'Phone: open the file below. Computer: ' : '') + '[Google Calendar](<' + calendar + '>)',
+      '[Discord event](<' + event.url + '>)']
       .filter(Boolean).join(' · '),
   };
   let post;
@@ -278,6 +286,7 @@ async function game(interaction) {
       name: title,
       message: {
         ...lineupMessage(saved),
+        files,
         // A test shows the same mentions but notifies nobody.
         allowedMentions: quiet ? { parse: [] } : { parse: [], roles: role ? [role.id] : [], users: picked },
       },
@@ -290,8 +299,9 @@ async function game(interaction) {
     .catch(error => console.error('Post created, event description not updated:', error.message));
   store.add(post.id, when.start.getTime() + unfollowAfter);
   store.saveLineup(post.id, saved);
-  const warning = forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
-    : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.';
+  const warning = (forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
+    : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.')
+    + (canAttach ? '' : '\nThe bot needs Attach Files in <#' + forum.id + '> to add the calendar file for phones.');
   return interaction.editReply('Scheduled: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
 }
 

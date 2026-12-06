@@ -29,3 +29,16 @@ test('lineups are saved per post and can be replaced or dropped', () => {
   assert.equal(store.lineup('t'), null);
   store.close();
 });
+
+test('posted availability weeks are kept per channel until dropped', () => {
+  const store = openStore(':memory:');
+  assert.deepEqual(store.weeks('c'), []);
+  store.saveWeek('c', '2026-12-14', ['3', '4']);
+  store.saveWeek('c', '2026-12-07', ['1', '2']);
+  store.saveWeek('other', '2026-12-07', ['9']);
+  assert.deepEqual(store.weeks('c'), [{ monday: '2026-12-07', messageIds: ['1', '2'] }, { monday: '2026-12-14', messageIds: ['3', '4'] }]);
+  store.dropWeek('c', '2026-12-07');
+  assert.deepEqual(store.weeks('c').map(week => week.monday), ['2026-12-14']);
+  assert.equal(store.weeks('other').length, 1);
+  store.close();
+});

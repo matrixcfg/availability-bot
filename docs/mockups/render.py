@@ -98,11 +98,13 @@ def availability():
     def day(title, counts):
         reacts = ''.join(f'<div class="react">{emoji}<b>{count}</b></div>' for emoji, count in zip(KEYCAPS, counts))
         return f'<h2>{title}</h2><div class="reacts">{reacts}</div><div style="height:10px"></div>'
-    body = (day('Friday 12/11', [2, 3, 5, 6, 6, 4, 2]) + day('Saturday 12/12', [4, 6, 8, 8, 7, 5, 1])
+    body = (day('Monday 12/7', [1, 2, 3, 3, 2, 1, 4]) + day('Tuesday 12/8', [2, 3, 4, 5, 4, 2, 2])
+            + day('Wednesday 12/9', [1, 3, 5, 5, 3, 2, 3]) + day('Thursday 12/10', [2, 4, 5, 6, 5, 3, 1])
+            + day('Friday 12/11', [2, 3, 5, 6, 6, 4, 2]) + day('Saturday 12/12', [4, 6, 8, 8, 7, 5, 1])
             + day('Sunday 12/13', [1, 2, 4, 4, 3, 2, 3])
             + '<div class="line"><span class="role">@NØX</span></div>'
-            + '<div class="line">Availability is up for Friday 12/11 to Sunday 12/13 so put reacts in!!</div>')
-    return page(bot_message('Today at 6:02 PM', body))
+            + '<div class="line">Availability is up for Monday 12/7 to Sunday 12/13 so put reacts in!!</div>')
+    return page(bot_message('Saturday at 12:00 PM', body))
 
 
 def game_command():

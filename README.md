@@ -6,33 +6,34 @@ The pictures below are mockups with made-up names. `python docs/mockups/render.p
 
 ## How it works
 
-`/availability` posts one message per day, each with seven reactions (7, 8, 9, 10, 11, 12 and ❌ for can't make it), then a closing line:
+Availability goes up a week at a time, Monday to Sunday: one message per day, each with seven reactions (7, 8, 9, 10, 11, 12 and ❌ for can't make it), then a closing line:
 
 ![Availability posts, one per day, with hour reactions](docs/images/availability.png)
 
-Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over one (or long-press on mobile) to see who picked it. The bot stores nothing: the reactions are the record.
+Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over one (or long-press on mobile) to see who picked it. The reactions are the record: the bot keeps no copy of who picked what.
 
-## Choosing the days
+## The weekly rotation
+
+The bot keeps each league's availability channel (`CBL_AVAILABILITY_ID`, `PXL_AVAILABILITY_ID`) on its own, with Eastern times:
+
+| When | What happens |
+| --- | --- |
+| **Saturday, noon** | Next week goes up under this week, and the closing line pings the league's role (`CBL_ROLE`, `PXL_ROLE`). |
+| **Monday, noon** | Last week's posts are removed, leaving just the new week. Noon, not midnight, so a Sunday midnight game still has its post. |
+
+So the channel holds one week, or two from Saturday noon to Monday noon. A week that is already up is never posted again, and that includes a week a member posted by hand: any message naming one of the week's dates (like `Monday 12/7`) with hour reactions counts. The bot remembers each week it posts (in `bot.db`), so a busy channel where chat pushes the posts out of view never gets a week twice, and old weeks are still removed. It only ever removes its own posts; members' posts are left alone. A week posted by hand is spotted among the channel's latest 100 messages.
+
+The bot checks every 5 minutes, so it catches up after a restart. If it was offline over Saturday noon, the week goes up as soon as it is back.
+
+`/availability` does the same by hand, in any channel: it posts a week if it is not up yet and removes the bot's posts for weeks that are over.
 
 | Command | Posts |
 | --- | --- |
-| `/availability` | Monday to Sunday, starting today if today is Monday and otherwise on the coming Monday |
-| `/availability start:12/14` | Seven days from that date, so a week can go up one or two weeks ahead |
-| `/availability start:friday end:sunday` | Every day from start to end |
+| `/availability` | This week on a Monday, otherwise next week |
+| `/availability week:This week` | This week (Monday to Sunday, even if some days have passed) |
+| `/availability week:Next week` | Next week |
 
-Dates can be written `12/14`, `12/14/2026`, `2026-12-14`, or as a weekday (`friday`, `fri`), which means the next one, counting today. A range can be up to 14 days and must start within the next 60 days. Add `ping:@Role` to any of these to notify a role in the closing line.
-
-## One set of days per channel
-
-Each availability channel holds a single set of day posts, the days still to come. Every `/availability` run:
-
-- posts only the days asked for that are not up yet. Days already up keep their posts and reactions.
-- removes the bot's posts for days that have passed.
-- moves the closing line to the bottom, naming every day now up (and pinging the role, if given).
-
-So `/availability` on a Saturday posts next week and clears Monday to Friday, while Saturday and Sunday stay. To add a couple of days that were not listed, give just those days: `/availability start:12/14 end:12/15` adds Monday 12/14 and Tuesday 12/15 under the days already up. New days always go at the bottom, so add days later than the ones up to keep them in date order.
-
-The bot only removes its own posts, and only looks through the channel's latest 100 messages for them. Members' posts, such as their own availability posts, are left alone.
+Add `ping:@Role` to notify a role in the closing line.
 
 ## Scheduling a game
 
@@ -99,17 +100,17 @@ npm install
 npm start
 ```
 
-Keep the process running; it only needs to be online when someone runs the command.
+Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule.
 
 ## Settings
 
 - `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses 7️⃣ 8️⃣ 9️⃣ 🔟, the server emojis named `keycap_11` and `keycap_12`, and ❌.
-- `POLL_TIMEZONE` decides what "today" is when working out dates, and the time zone `/game` times are in. Default `America/New_York`.
+- `POLL_TIMEZONE` decides what "today" is when working out dates, the time zone `/game` times are in, and when the weekly rotation runs. Default `America/New_York`.
 - `CBL_FORUM_ID` and `PXL_FORUM_ID` are each league's schedule-lineups forum (right-click it, Copy Channel ID). A league without one is refused by `/game`.
-- `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel, where `/availability` is posted. `/game` reads that day's post there to list who can play. Leave one unset to skip the list. Only the latest 100 messages in the channel are searched.
-- `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts, by ID or exact name. Leave one unset for no ping.
+- `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel. The bot posts and clears the weeks there on its own, and `/game` reads that day's post there to list who can play. Leave one unset to skip both for that league. `/game` searches only the latest 100 messages in the channel, so in a busy channel an older day post can be missed.
+- `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
-- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file listing which posts still need clearing. Default `data`.
+- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, and which availability weeks the bot posted. Default `data`.
 - `LEADER_ROLE` is the role allowed to use the bot, by ID or exact name. Default `Leaders`. Anyone without it (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
 
 ## Docker
@@ -127,10 +128,11 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 ## Files
 
 - `bot.mjs` registers both commands, posts the availability messages and reactions, and creates the game events and posts.
-- `week.mjs` reads dates and works out which days `/availability` posts.
+- `week.mjs` reads dates and works out which weeks should be up, and when.
+- `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove.
 - `game.mjs` reads `/game` times and builds the post titles.
 - `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
 - `store.mjs` keeps lineups and the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `game.mjs`, `lineup.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs` and `store.mjs`.

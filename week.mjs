@@ -1,17 +1,27 @@
-// Which days a post covers. Calendar dates are held as UTC midnights so adding days never crosses a DST change.
+// Which days the availability posts cover. Calendar dates are held as UTC midnights so adding days never crosses a DST change.
+// Availability always goes up as whole weeks, Monday to Sunday.
 
 const dayMs = 86400000;
-const maxDays = 14;
-const maxAhead = 60;
 const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
-const addDays = (date, days) => new Date(date.getTime() + days * dayMs);
+export const addDays = (date, days) => new Date(date.getTime() + days * dayMs);
+
+// When the weeks turn over, in the configured timezone: next week goes up on Saturday at noon,
+// and last week comes down on Monday at noon (after any Sunday midnight game is over).
+const postDay = 6; // Saturday
+const postHour = 12;
+const clearHour = 12; // on Monday
 
 // Today's date in the given timezone.
 export function today(timezone, now = new Date()) {
   return new Date(new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(now) + 'T00:00:00Z');
+}
+
+// The hour of the day (0 to 23) in the given timezone.
+function hourIn(timezone, now) {
+  return Number(new Intl.DateTimeFormat('en-US', { timeZone: timezone, hour: 'numeric', hourCycle: 'h23' }).format(now));
 }
 
 // 'Monday 11/30'
@@ -44,58 +54,45 @@ export function parseDate(text, reference) {
     .sort((a, b) => distance(a) - distance(b))[0] ?? null;
 }
 
-// The days to post, as a list of dates. Throws an Error with a message for the member when the input is unusable.
-//   neither given:  Monday to Sunday, starting today if it is Monday and otherwise on the coming Monday
-//   start only:     seven days from start
-//   start and end:  every day from start to end
-export function resolveDays(startText, endText, timezone, now = new Date()) {
-  const first = today(timezone, now);
-  const unreadable = text => new Error('Could not read "' + text + '" as a date. Use 12/7, 2026-12-07 or a weekday such as friday.');
-  let start;
-  if (startText) {
-    start = parseDate(startText, first);
-    if (!start) throw unreadable(startText);
-    if (start < first) throw new Error(heading(start) + ' has already passed.');
-    if (start > addDays(first, maxAhead)) throw new Error('The start date is more than ' + maxAhead + ' days away.');
-  } else {
-    if (endText) throw new Error('Give a start date when you give an end date.');
-    start = addDays(first, (8 - first.getUTCDay()) % 7);
-  }
-  let end = addDays(start, 6);
-  if (endText) {
-    end = parseDate(endText, start);
-    if (!end) throw unreadable(endText);
-    if (end < start) throw new Error('The end date is before the start date.');
-  }
-  const count = Math.round((end - start) / dayMs) + 1;
-  if (count > maxDays) throw new Error('Pick a range of ' + maxDays + ' days or fewer.');
-  return Array.from({ length: count }, (_, offset) => addDays(start, offset));
+// The Monday of the week a date is in.
+export function mondayOf(date) {
+  return addDays(date, -((date.getUTCDay() + 6) % 7));
 }
 
-// How the closing line names the days (in date order): 'the week' for Monday to Sunday,
-// otherwise 'Friday 12/4' or 'Friday 12/4 to Sunday 12/6'.
-export function rangeText(days) {
-  const week = days.length === 7 && days[0].getUTCDay() === 1 && days[6] - days[0] === 6 * dayMs;
-  if (week) return 'the week';
-  return days.length === 1 ? heading(days[0]) : heading(days[0]) + ' to ' + heading(days.at(-1));
+// The seven days of the week starting on the given Monday.
+export function weekDays(monday) {
+  return Array.from({ length: 7 }, (_, offset) => addDays(monday, offset));
+}
+
+// 'Monday 12/7 to Sunday 12/13'
+export function weekText(monday) {
+  return heading(monday) + ' to ' + heading(addDays(monday, 6));
+}
+
+// The week /availability posts when run by hand: this week on a Monday, otherwise the coming one.
+export function comingWeek(timezone, now = new Date()) {
+  const first = today(timezone, now);
+  return first.getUTCDay() === 1 ? first : mondayOf(addDays(first, 7));
+}
+
+// What each availability channel should hold right now. Returns { weeks, keepFrom }:
+//   weeks:    the Mondays of the weeks that should be up. This week from Monday to Friday, and next week
+//             from Saturday noon (so Saturday morning only keeps what is already there).
+//   keepFrom: the Monday of the oldest week to keep. Last week stays until Monday noon.
+export function rotation(timezone, now = new Date()) {
+  const first = today(timezone, now);
+  const weekday = first.getUTCDay();
+  const hour = hourIn(timezone, now);
+  const thisWeek = mondayOf(first);
+  const weeks = [];
+  if (weekday >= 1 && weekday <= 5) weeks.push(thisWeek);
+  if ((weekday === postDay && hour >= postHour) || weekday === 0) weeks.push(addDays(thisWeek, 7));
+  const keepFrom = weekday === 1 && hour < clearHour ? addDays(thisWeek, -7) : thisWeek;
+  return { weeks, keepFrom };
 }
 
 // The day a bot day post is for, from its text ('## Monday 12/7'), or null for any other message.
 export function readHeading(content, reference) {
   const match = /^## [A-Za-z]+day (\d{1,2}\/\d{1,2})$/.exec(content.trim());
   return match ? parseDate(match[1], reference) : null;
-}
-
-// Works out what /availability changes in a channel, so it only ever holds the days still to come.
-//   listed: the days already posted there; wanted: the days asked for; first: today.
-// Returns { post, remove, days }: the wanted days not yet up, the listed days that have passed,
-// and every day up once that is done, in date order.
-export function planDays(listed, wanted, first) {
-  const key = date => date.getTime();
-  listed = [...new Map(listed.map(day => [key(day), day])).values()];
-  const up = new Set(listed.map(key));
-  const post = [...new Map(wanted.filter(day => !up.has(key(day))).map(day => [key(day), day])).values()];
-  const remove = listed.filter(day => day < first);
-  const days = [...listed.filter(day => day >= first), ...post].sort((a, b) => a - b);
-  return { post, remove, days };
 }

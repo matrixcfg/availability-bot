@@ -8,8 +8,11 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { closingText, isClosing, planWeeks } from './availability.mjs';
 import { openStore } from './store.mjs';
-import { heading, planDays, rangeText, readHeading, resolveDays, today } from './week.mjs';
+import {
+  addDays, comingWeek, heading, mondayOf, rotation, today, weekDays, weekText,
+} from './week.mjs';
 
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
@@ -66,12 +69,11 @@ const store = openStore(join(DATA_DIR, 'bot.db'));
 
 const availabilityCommand = new SlashCommandBuilder()
   .setName('availability')
-  .setDescription('Post availability days here (the coming week unless you give dates). Days already up are kept.')
+  .setDescription('Post a Monday-to-Sunday availability week here, unless it is already up')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
-  .addStringOption(option => option.setName('start')
-    .setDescription('First day, e.g. 12/14 or friday. Alone, it posts seven days from this date.'))
-  .addStringOption(option => option.setName('end')
-    .setDescription('Last day, e.g. 12/20 or sunday. Posts every day from start to end.'))
+  .addStringOption(option => option.setName('week')
+    .setDescription('Which week (default: this week on a Monday, otherwise next week)')
+    .addChoices({ name: 'This week', value: 'this' }, { name: 'Next week', value: 'next' }))
   .addRoleOption(option => option.setName('ping').setDescription('Role to notify'));
 
 const gameCommand = new SlashCommandBuilder()
@@ -119,51 +121,111 @@ async function post(interaction) {
   if (role && !role.mentionable && !interaction.memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
     return reply('You need Mention Everyone to ping a role that is not mentionable.');
   }
-  let days;
-  try {
-    days = resolveDays(interaction.options.getString('start'), interaction.options.getString('end'), POLL_TIMEZONE);
-  } catch (error) {
-    return reply(error.message);
-  }
+  const thisWeek = mondayOf(today(POLL_TIMEZONE));
+  const choice = interaction.options.getString('week');
+  const monday = choice === 'this' ? thisWeek : choice === 'next' ? addDays(thisWeek, 7) : comingWeek(POLL_TIMEZONE);
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const emojis = await reactions(interaction.guild);
-
-  // The channel keeps one set of day posts: days already up stay (with their reactions), only missing days
-  // are posted, and the bot's posts for days that have passed are removed. The bot's own posts are found
-  // by their text, so posts made before it worked this way are handled too.
-  const first = today(POLL_TIMEZONE);
-  const mine = [...(await channel.messages.fetch({ limit: 100 })).values()]
-    .filter(message => message.author.id === client.user.id);
-  const dayPosts = mine.map(message => ({ message, day: readHeading(message.content, first) })).filter(each => each.day);
-  const closings = mine.filter(message => message.content.includes(closingText));
-  const plan = planDays(dayPosts.map(each => each.day), days, first);
-  if (!plan.post.length) return interaction.editReply(rangeText(days) + ' is already up in this channel.');
-
-  // Headings first, then the reactions, and the ping last so nobody is called to a half-built post.
-  const messages = [];
-  for (const day of plan.post) messages.push(await channel.send('## ' + heading(day)));
-  for (const message of messages) {
-    for (const emoji of emojis) await message.react(emoji);
-  }
-  // The closing line moves to the bottom and names every day now up.
-  await channel.send({
-    content: (role ? '<@&' + role.id + '>\n' : '') + 'Availability is up for ' + rangeText(plan.days) + ' ' + closingText,
-    allowedMentions: { parse: [], roles: role ? [role.id] : [] },
-  });
-  const stale = [...closings, ...dayPosts.filter(each => each.day < first).map(each => each.message)];
-  for (const message of stale) {
-    await message.delete().catch(error => console.error('Could not remove an old availability post:', error.message));
-  }
-  const kept = dayPosts.filter(each => each.day >= first).map(each => each.day);
-  const early = kept.length && plan.post.some(day => day < Math.max(...kept))
-    ? ' Some new days come before days already up, so they are out of date order.' : '';
-  return interaction.editReply('Posted ' + plan.post.map(heading).join(', ') + '.'
-    + (plan.remove.length ? ' Removed ' + plan.remove.length + ' day' + (plan.remove.length === 1 ? '' : 's') + ' that had passed.' : '')
-    + early);
+  const { posted, removed } = await oneAtATime(channel.id,
+    () => syncAvailability(channel, [monday], rotation(POLL_TIMEZONE).keepFrom, role));
+  return interaction.editReply((posted.length ? 'Posted ' : 'Already up in this channel: ') + weekText(monday) + '.'
+    + (removed ? ' Removed last week\'s posts.' : ''));
 }
 
-// The end of the closing line under the day posts; also how the bot finds its old closing lines.
-const closingText = 'so put reacts in!!';
+// Which availability hour a reaction stands for: 0 to 5 for 7pm to midnight, 6 for can't make it, null for none.
+// The configured SLOT_EMOJIS are known for certain; any other reaction is read from the emoji itself (emojiSlot),
+// so members' posts using other emojis are understood too.
+async function slotReader(guild) {
+  const plain = text => (text ?? '').replace(/\uFE0F/g, '');
+  const configured = new Map((await reactions(guild).catch(() => []))
+    .map((emoji, slot) => [typeof emoji === 'string' ? plain(emoji) : emoji.id, slot]));
+  return emoji => configured.get(emoji.id ?? plain(emoji.name)) ?? emojiSlot(emoji);
+}
+
+// Runs tasks for the same key one after another, so the weekly rotation and a Leader's /availability
+// never post the same week twice.
+const queues = new Map();
+function oneAtATime(key, task) {
+  const run = (queues.get(key) ?? Promise.resolve()).then(task);
+  queues.set(key, run.catch(() => {}));
+  return run;
+}
+
+// Brings an availability channel in line: posts each of the given weeks (their Mondays) that is not up yet,
+// then removes the bot's posts for weeks before keepFrom. planWeeks (availability.mjs) decides which.
+// Each week posted is recorded in the store, so it is not posted twice however much chat follows it.
+// Returns { posted, removed }: the Mondays of the weeks posted, and how many old messages were removed.
+async function syncAvailability(channel, weeks, keepFrom, role) {
+  const slotOf = await slotReader(channel.guild);
+  const messages = [...(await channel.messages.fetch({ limit: 100 })).values()]
+    .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+  const records = messages.map(message => ({
+    id: message.id,
+    mine: message.author.id === client.user.id,
+    content: message.content,
+    hasHours: message.reactions.cache.some(reaction => {
+      const slot = slotOf(reaction.emoji);
+      return slot !== null && slot < 6;
+    }),
+  }));
+  const plan = planWeeks(records, weeks, keepFrom, today(POLL_TIMEZONE), store.weeks(channel.id));
+
+  for (const monday of plan.post) {
+    const emojis = await reactions(channel.guild);
+    // Headings first, then the reactions, and the ping last so nobody is called to a half-built post.
+    // If anything fails part way, what was sent is taken down again: a half-posted week would otherwise
+    // count as up and never be finished. The next check tries the whole week again.
+    const sent = [];
+    try {
+      for (const day of weekDays(monday)) sent.push(await channel.send('## ' + heading(day)));
+      for (const message of sent) {
+        for (const emoji of emojis) await message.react(emoji);
+      }
+      sent.push(await channel.send({
+        content: (role ? '<@&' + role.id + '>\n' : '') + 'Availability is up for ' + weekText(monday) + ' ' + closingText,
+        allowedMentions: { parse: [], roles: role ? [role.id] : [] },
+      }));
+      store.saveWeek(channel.id, monday.toISOString().slice(0, 10), sent.map(message => message.id));
+    } catch (error) {
+      for (const message of sent) await message.delete().catch(() => {});
+      throw error;
+    }
+  }
+
+  // By id, so a recorded week's messages go even when they are no longer among the latest 100.
+  // One already deleted (by hand, say) is fine.
+  for (const id of plan.remove) {
+    await channel.messages.delete(id).catch(error => {
+      if (error.code !== 10008) console.error('Could not remove an old availability post:', error.message);
+    });
+  }
+  for (const monday of plan.forget) store.dropWeek(channel.id, monday);
+  return { posted: plan.post, removed: plan.remove.length };
+}
+
+// Keeps each league's availability channel on schedule: next week goes up Saturday at noon (pinging the
+// league's role) and last week comes down Monday at noon. Run every few minutes; it only acts when something is due.
+const reported = new Set(); // problems already logged, so a missing permission is not logged every few minutes
+async function rotate() {
+  const { weeks, keepFrom } = rotation(POLL_TIMEZONE);
+  for (const [league, { availability, role: roleSetting }] of Object.entries(leagues)) {
+    if (!availability) continue;
+    try {
+      const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
+      const channel = await guild.channels.fetch(availability);
+      if (!channel?.permissionsFor(await guild.members.fetchMe()).has(needed)) {
+        throw new Error('The bot needs View Channel, Send Messages, Add Reactions and Read Message History in <#' + availability + '>.');
+      }
+      const role = await findRole(guild, roleSetting).catch(() => null);
+      const { posted, removed } = await oneAtATime(channel.id, () => syncAvailability(channel, weeks, keepFrom, role));
+      for (const monday of posted) console.log(league + ' availability posted for ' + weekText(monday) + '.');
+      if (removed) console.log(league + ' availability: removed ' + removed + ' old messages.');
+      reported.delete(league);
+    } catch (error) {
+      if (!reported.has(league)) console.error('Could not update ' + league + ' availability:', error.message);
+      reported.add(league);
+    }
+  }
+}
 
 // A role setting is an ID or a role name. Returns null when none is set.
 // Roles that belong to a bot are skipped when matching by name: in NØX the bot's own role is also called NØX.
@@ -185,18 +247,14 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
   const index = slotIndex(minutes);
   if (index === null) return none('Availability covers 7pm to midnight, so nobody was picked for ' + timeLabel(minutes));
   try {
-    // The configured SLOT_EMOJIS are known for certain; any other reaction is read from the emoji itself (emojiSlot).
-    const plain = text => (text ?? '').replace(/️/g, '');
-    const configured = new Map((await reactions(guild).catch(() => []))
-      .map((emoji, slot) => [typeof emoji === 'string' ? plain(emoji) : emoji.id, slot]));
-    const slotOf = emoji => configured.get(emoji.id ?? plain(emoji.name)) ?? emojiSlot(emoji);
+    const slotOf = await slotReader(guild);
 
     // The day's post can be the bot's or anyone's: the newest message that names the date as M/D
     // and has at least one hour reaction.
     const channel = await guild.channels.fetch(channelId);
     const messages = [...(await channel.messages.fetch({ limit: 100 })).values()]
       .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
-    const day = messages.find(message => mentionsDate(message.content, date)
+    const day = messages.find(message => mentionsDate(message.content, date) && !isClosing(message.content)
       && message.reactions.cache.some(reaction => slotOf(reaction.emoji) !== null && slotOf(reaction.emoji) < 6));
     if (!day) {
       // Without the Message Content intent, Discord hides the text of other people's messages from the bot.
@@ -479,7 +537,10 @@ client.once(Events.ClientReady, async ready => {
       body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON()],
     });
     console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup.`);
-    const check = () => sweep().catch(error => console.error('Follower check failed:', error));
+    const check = async () => {
+      await sweep().catch(error => console.error('Follower check failed:', error));
+      await rotate().catch(error => console.error('Availability rotation failed:', error));
+    };
     check();
     setInterval(check, 5 * 60000);
   } catch (error) {

@@ -18,6 +18,17 @@ export function openStore(file) {
     foot TEXT NOT NULL,
     quiet INTEGER NOT NULL DEFAULT 0 -- 1 for a test post: changes to it ping nobody
   )`);
+  // The availability weeks the bot posted in each channel, with their messages, so a week is never posted twice
+  // and its messages can be removed later even once chat has pushed them out of view.
+  db.exec(`CREATE TABLE IF NOT EXISTS availability_week (
+    channel_id TEXT NOT NULL,
+    monday TEXT NOT NULL,          -- the week's Monday, as 2026-12-07
+    message_ids TEXT NOT NULL,     -- JSON: the day posts and the closing line
+    PRIMARY KEY (channel_id, monday)
+  )`);
+  const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
+  const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
+  const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
   const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet) VALUES (?, ?, ?, ?, ?, ?)');
   const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet FROM lineup WHERE thread_id = ?');
   const dropLineup = db.prepare('DELETE FROM lineup WHERE thread_id = ?');
@@ -41,6 +52,12 @@ export function openStore(file) {
         : null;
     },
     dropLineup: threadId => { dropLineup.run(threadId); },
+    // monday is a date string such as '2026-12-07'.
+    saveWeek: (channelId, monday, messageIds) => { saveWeek.run(channelId, monday, JSON.stringify(messageIds)); },
+    // [{ monday, messageIds }], oldest first
+    weeks: channelId => getWeeks.all(channelId)
+      .map(row => ({ monday: row.monday, messageIds: JSON.parse(row.message_ids) })),
+    dropWeek: (channelId, monday) => { dropWeek.run(channelId, monday); },
     close: () => db.close(),
   };
 }

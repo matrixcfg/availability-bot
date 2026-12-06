@@ -1,0 +1,55 @@
+// What the bot does in an availability channel: which weeks to post and which of its old posts to remove.
+// Kept apart from Discord so it can be tested; bot.mjs turns the channel's messages into plain records for it.
+import { mentionsDate } from './game.mjs';
+import { readHeading, weekDays } from './week.mjs';
+
+// The end of the closing line under each week; also how the bot finds its old closing lines.
+export const closingText = 'so put reacts in!!';
+
+// Whether a message is a closing line. Closing lines name dates too ('Monday 12/7 to Sunday 12/13'),
+// so /game skips them when looking for a day's post.
+export const isClosing = content => content.includes(closingText);
+
+// messages: the channel's recent messages, oldest first, each { id, mine, content, hasHours }:
+//   mine is true for the bot's own posts, hasHours when it has at least one hour reaction (7 to 12).
+// weeks: the Mondays of the weeks that should be up. keepFrom: the Monday of the oldest week to keep.
+// reference: today, for reading the year of a heading's date.
+// recorded: the weeks the bot has posted in this channel, as stored, [{ monday: '2026-12-07', messageIds }].
+// Returns { post, remove, forget }: the Mondays of the weeks to post, the ids of the bot's messages to delete,
+// and the recorded weeks (their '2026-12-07' keys) to drop from the store once their messages are gone.
+//
+// A recorded week is always up, and its messages go with it, even if chat has pushed them out of view.
+// A week counts as up when any of its days has a post: one of the bot's day posts ('## Monday 12/7'), or a
+// member's message naming the date with hour reactions, so a week posted by hand is not posted again.
+// The bot's day posts for weeks before keepFrom go, and so do its closing lines: each belongs to the day post
+// above it, and one with no day post above it is left over from an old post. Members' messages never go.
+export function planWeeks(messages, weeks, keepFrom, reference, recorded = []) {
+  const key = monday => monday.toISOString().slice(0, 10);
+  const recordedKeys = new Set(recorded.map(week => week.monday));
+  const forget = recorded.filter(week => week.monday < key(keepFrom));
+  const dayPosts = [];
+  const closings = [];
+  let above = null;
+  for (const message of messages) {
+    if (!message.mine) continue;
+    const day = readHeading(message.content, reference);
+    if (day) {
+      dayPosts.push({ id: message.id, day });
+      above = day;
+    } else if (isClosing(message.content)) {
+      closings.push({ id: message.id, day: above });
+    }
+  }
+  const isUp = day => dayPosts.some(each => each.day.getTime() === day.getTime())
+    || messages.some(message => !message.mine && message.hasHours && !isClosing(message.content)
+      && mentionsDate(message.content, day));
+  const remove = new Set([
+    ...[...dayPosts, ...closings].filter(each => !each.day || each.day < keepFrom).map(each => each.id),
+    ...forget.flatMap(week => week.messageIds),
+  ]);
+  return {
+    post: weeks.filter(monday => !recordedKeys.has(key(monday)) && !weekDays(monday).some(isUp)),
+    remove: [...remove],
+    forget: forget.map(week => week.monday),
+  };
+}

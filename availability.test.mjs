@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { planWeeks } from './availability.mjs';
+import { rotation } from './week.mjs';
+
+const d = text => new Date(text + 'T00:00:00Z');
+const reference = d('2026-12-12');
+let next = 0;
+const bot = content => ({ id: 'b' + next++, mine: true, content, hasHours: false });
+const member = (content, hasHours = true) => ({ id: 'm' + next++, mine: false, content, hasHours });
+const week = (monday, closing = 'Availability is up for ' + monday + ' so put reacts in!!') => {
+  const names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const start = d(monday);
+  const days = names.map((name, n) => {
+    const day = new Date(start.getTime() + n * 86400000);
+    return bot('## ' + name + ' ' + (day.getUTCMonth() + 1) + '/' + day.getUTCDate());
+  });
+  return [...days, bot(closing)];
+};
+
+test('next week is posted when no day of it is up, and nothing is removed while this week is kept', () => {
+  const messages = week('2026-12-07');
+  const plan = planWeeks(messages, [d('2026-12-14')], d('2026-12-07'), reference);
+  assert.deepEqual(plan.post, [d('2026-12-14')]);
+  assert.deepEqual(plan.remove, []);
+});
+
+test('a week already up, even partly, is not posted again', () => {
+  const messages = week('2026-12-14').slice(0, 2);
+  assert.deepEqual(planWeeks(messages, [d('2026-12-14')], d('2026-12-07'), reference).post, []);
+});
+
+test('a week a member posted by hand counts as up, but only with hour reactions', () => {
+  const posted = [member('**Monday 12/14**'), member('Tuesday 12/15')];
+  assert.deepEqual(planWeeks(posted, [d('2026-12-14')], d('2026-12-07'), reference).post, []);
+  const chatter = [member('who is on 12/14?', false)];
+  assert.deepEqual(planWeeks(chatter, [d('2026-12-14')], d('2026-12-07'), reference).post, [d('2026-12-14')]);
+  // A member quoting a closing line does not count either.
+  const quoted = [member('Availability is up for Monday 12/14 to Sunday 12/20 so put reacts in!!')];
+  assert.deepEqual(planWeeks(quoted, [d('2026-12-14')], d('2026-12-07'), reference).post, [d('2026-12-14')]);
+});
+
+test('last week goes Monday noon: its day posts and closing line, never a member message', () => {
+  const old = week('2026-12-07', 'Availability is up for the week so put reacts in!!'); // the old wording
+  const current = week('2026-12-14');
+  const canna = member('Monday 12/7');
+  const messages = [...old, canna, ...current];
+  const at = time => rotation('America/New_York', new Date(time));
+  const before = at('2026-12-14T11:59:00-05:00');
+  assert.deepEqual(planWeeks(messages, before.weeks, before.keepFrom, d('2026-12-14')).remove, []);
+  const after = at('2026-12-14T12:00:00-05:00');
+  const plan = planWeeks(messages, after.weeks, after.keepFrom, d('2026-12-14'));
+  assert.deepEqual(plan.remove, old.map(message => message.id));
+  assert.ok(!plan.remove.includes(canna.id));
+  assert.deepEqual(plan.post, []);
+});
+
+test('a closing line with no day post above it is removed', () => {
+  const stray = bot('Availability is up for the week so put reacts in!!');
+  const messages = [stray, ...week('2026-12-07')];
+  assert.deepEqual(planWeeks(messages, [], d('2026-12-07'), reference).remove, [stray.id]);
+});
+
+test('a week the bot recorded is never posted again, and its messages go with it even out of view', () => {
+  const recorded = [{ monday: '2026-12-07', messageIds: ['x1', 'x2'] }, { monday: '2026-12-14', messageIds: ['y1'] }];
+  const chatty = [member('lol', false), member('gg', false)]; // the week's posts scrolled out of the last 100
+  const midweek = planWeeks(chatty, [d('2026-12-14')], d('2026-12-14'), d('2026-12-16'), recorded);
+  assert.deepEqual(midweek.post, []);
+  assert.deepEqual(midweek.remove, ['x1', 'x2']);
+  assert.deepEqual(midweek.forget, ['2026-12-07']);
+  const kept = planWeeks(chatty, [d('2026-12-14')], d('2026-12-07'), d('2026-12-12'), recorded);
+  assert.deepEqual([kept.post, kept.remove, kept.forget], [[], [], []]);
+});

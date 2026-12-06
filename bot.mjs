@@ -11,6 +11,7 @@ import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLi
 import { closingText, isClosing, planWeeks } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
+import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
   addDays, comingWeek, heading, mondayOf, rotation, today, weekDays, weekText,
 } from './week.mjs';
@@ -19,6 +20,7 @@ const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
   LEADER_ROLE = 'Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
+  PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE,
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
@@ -61,6 +63,7 @@ for (const [league, { forum, availability }] of Object.entries(leagues)) {
   if (forum && !/^\d{17,20}$/.test(forum)) throw new Error(league + '_FORUM_ID must be a channel ID.');
   if (availability && !/^\d{17,20}$/.test(availability)) throw new Error(league + '_AVAILABILITY_ID must be a channel ID.');
 }
+if (PATCHNOTES_CHANNEL_ID && !/^\d{17,20}$/.test(PATCHNOTES_CHANNEL_ID)) throw new Error('PATCHNOTES_CHANNEL_ID must be a channel ID.');
 if (TWITCH_CHANNEL_ID && !/^\d{17,20}$/.test(TWITCH_CHANNEL_ID)) throw new Error('TWITCH_CHANNEL_ID must be a channel ID.');
 // Go-live posts need both the Twitch app's ID and secret; without them /twitch says how to set it up.
 const twitch = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET ? twitchApi(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET) : null;
@@ -609,6 +612,46 @@ async function updateLive() {
   }
 }
 
+// Posts new Modern Warfare multiplayer patch notes from callofduty.com in PATCHNOTES_CHANNEL_ID. Run every 30 minutes.
+// Reads the two newest Modern Warfare pages: the current season's, where dated updates are added, and a new one.
+async function checkPatchNotes() {
+  const get = async url => {
+    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NOX-patch-notes)' } });
+    if (!response.ok) throw new Error(url + ' answered ' + response.status + '.');
+    return response.text();
+  };
+  const paths = modernWarfarePages(await get(indexUrl)).slice(0, 2);
+  if (!paths.length) throw new Error('No Modern Warfare pages on ' + indexUrl + ': callofduty.com may have changed its layout.');
+  const pages = [];
+  for (const path of paths) pages.push({ path, page: readPage(await get(site + path)) });
+  const seen = store.patchNotes();
+  const { posts, keys } = planPatchNotes(pages, seen);
+  store.markPatchNotes(keys);
+  if (!seen.size) console.log('Patch notes: noted what is up now; new ones from here on get posted.');
+  if (!posts.length) return;
+  // A flood of "new" updates would mean the page changed shape, not that Call of Duty patched ten times:
+  // post the newest few and mark the rest handled.
+  const sending = posts.slice(-3);
+  store.markPatchNotes(posts.slice(0, -3).map(post => post.key));
+  const channel = await client.channels.fetch(PATCHNOTES_CHANNEL_ID);
+  const me = await channel.guild.members.fetchMe();
+  const can = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+  if (!channel.permissionsFor(me).has(can)) {
+    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + PATCHNOTES_CHANNEL_ID + '>.');
+  }
+  const role = await findRole(channel.guild, PATCHNOTES_ROLE).catch(() => null);
+  for (const { key, path, page, update } of sending) {
+    const message = update ? updateMessage(path, page, update) : pageMessage(path, page);
+    await channel.send({
+      ...message,
+      content: (role ? '<@&' + role.id + '> ' : '') + message.content,
+      allowedMentions: { roles: role ? [role.id] : [] },
+    });
+    store.markPatchNotes([key]);
+    console.log('Patch notes posted: ' + page.title + (update ? ', ' + (update.date ?? 'notes') : '') + '.');
+  }
+}
+
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 
 // Only members with the leader role (or Administrator) may use the bot.
@@ -661,6 +704,15 @@ client.once(Events.ClientReady, async ready => {
     };
     check();
     setInterval(check, 5 * 60000);
+    if (PATCHNOTES_CHANNEL_ID) {
+      let failing = false; // log a run of failures once, not every check
+      const notes = () => checkPatchNotes().then(() => { failing = false; }, error => {
+        if (!failing) console.error('Patch notes check failed:', error.message);
+        failing = true;
+      });
+      notes();
+      setInterval(notes, 30 * 60000);
+    }
     if (twitch && TWITCH_CHANNEL_ID) {
       let failing = false; // log a run of failures once, not every minute
       const live = () => checkLive().then(() => { failing = false; }, error => {

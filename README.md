@@ -1,6 +1,6 @@
 # Weekly Availability Bot
 
-Posts the clan's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games and posts when members go live on Twitch.
+Posts the clan's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games, posts when members go live on Twitch, and posts Modern Warfare multiplayer patch notes.
 
 The pictures below are mockups with made-up names. `python docs/mockups/render.py` redraws them (it needs Microsoft Edge and Pillow).
 
@@ -102,6 +102,19 @@ A stream that drops and comes back within 3 minutes keeps its post. A post delet
 
 To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
 
+## Patch notes posts
+
+The bot posts new Modern Warfare multiplayer patch notes from [callofduty.com/patchnotes](https://www.callofduty.com/patchnotes) in `PATCHNOTES_CHANNEL_ID`, checking every 30 minutes. Warzone pages are ignored.
+
+Call of Duty publishes patch notes two ways, and the bot catches both:
+
+- **A new page** for each season or launch. The post has the title, date, banner and the page's multiplayer headings.
+- **A dated update added to the top of the season's page** (`December 3, 2026`), split into GLOBAL, MULTIPLAYER, DMZ and so on. The post lists only the MULTIPLAYER changes, grouped by heading. An update with nothing for multiplayer is not posted. A long update shows its first 10 changes, then counts the rest by heading.
+
+Every post has a **Full patch notes** button. The first time it runs, the bot notes everything already up and posts nothing, so the channel is not flooded with old notes; from then on it posts what is new (at most 3 at a time). It pings `PATCHNOTES_ROLE` if that is set.
+
+It reads the pages' HTML, so a redesign of callofduty.com can break it. The log then says `Patch notes check failed`, once, and nothing is posted until it is fixed.
+
 ## Setup
 
 1. Install Node.js 24 or later.
@@ -116,7 +129,7 @@ npm install
 npm start
 ```
 
-Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule and watches Twitch.
+Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule, watches Twitch and checks for patch notes.
 
 ## Settings
 
@@ -126,8 +139,9 @@ Keep the process running: besides answering commands, it posts and clears the av
 - `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel. The bot posts and clears the weeks there on its own, and `/game` reads that day's post there to list who can play. Leave one unset to skip both for that league. `/game` searches only the latest 100 messages in the channel, so in a busy channel an older day post can be missed.
 - `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping.
 - `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` are the Twitch application's ID and secret, `TWITCH_CHANNEL_ID` is the channel the go-live posts go in, and `TWITCH_ROLE` (optional, ID or exact name) is pinged in each one. Leave the first three unset to turn the posts off.
+- `PATCHNOTES_CHANNEL_ID` is the channel Modern Warfare multiplayer patch notes go in, and `PATCHNOTES_ROLE` (optional, ID or exact name) is pinged in each post. Leave the channel unset to turn the posts off. The bot needs View Channel, Send Messages and Embed Links there.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
-- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, which availability weeks the bot posted, and the Twitch list with each live post. Default `data`.
+- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, which availability weeks the bot posted, the Twitch list with each live post, and which patch notes it has handled. Default `data`.
 - `LEADER_ROLE` is the role allowed to use the bot, by ID or exact name. Default `Leaders`. Anyone without it (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
 
 ## Docker
@@ -148,9 +162,10 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `week.mjs` reads dates and works out which weeks should be up, and when.
 - `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove.
 - `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
+- `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.
 - `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
 - `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and the Twitch list in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs` and `store.mjs`.

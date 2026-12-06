@@ -59,3 +59,12 @@ test('Twitch channels keep their live post until it is cleared, and re-adding on
   assert.deepEqual(store.streamers().map(each => each.login), ['matrixcfg']);
   store.close();
 });
+
+test('handled patch notes are remembered once each', () => {
+  const store = openStore(':memory:');
+  assert.equal(store.patchNotes().size, 0);
+  store.markPatchNotes(['page:/a', 'update:/a#2026-12-03']);
+  store.markPatchNotes(['page:/a']);
+  assert.deepEqual([...store.patchNotes()].sort(), ['page:/a', 'update:/a#2026-12-03']);
+  store.close();
+});

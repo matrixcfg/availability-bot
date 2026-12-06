@@ -43,6 +43,13 @@ export function openStore(file) {
     ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar`);
   const setLive = db.prepare('UPDATE twitch_streamer SET message_id = ?, stream_id = ?, shown = ?, offline_since = ? WHERE user_id = ?');
   const dropStreamer = db.prepare('DELETE FROM twitch_streamer WHERE user_id = ?');
+  // The patch notes pages and dated updates already handled, so each is posted once.
+  db.exec(`CREATE TABLE IF NOT EXISTS patch_note (
+    key TEXT PRIMARY KEY,          -- 'page:<path>' or 'update:<path>#<date>'
+    handled INTEGER NOT NULL       -- when, in ms since 1970
+  )`);
+  const getNotes = db.prepare('SELECT key FROM patch_note');
+  const addNote = db.prepare('INSERT OR IGNORE INTO patch_note (key, handled) VALUES (?, ?)');
   const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
   const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
   const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
@@ -83,6 +90,9 @@ export function openStore(file) {
       setLive.run(messageId, streamId, shown, offlineSince, userId);
     },
     dropStreamer: userId => { dropStreamer.run(userId); },
+    // Set of the patch notes keys already handled
+    patchNotes: () => new Set(getNotes.all().map(row => row.key)),
+    markPatchNotes: keys => { for (const key of keys) addNote.run(key, Date.now()); },
     close: () => db.close(),
   };
 }

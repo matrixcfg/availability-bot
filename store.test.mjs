@@ -43,16 +43,18 @@ test('posted availability weeks are kept per channel until dropped', () => {
   store.close();
 });
 
-test('nudges are remembered per week and go when the week is dropped', () => {
+test('nudges are remembered per week until their week is over', () => {
   const store = openStore(':memory:');
-  store.saveWeek('c', '2026-12-14', ['1']);
+  store.saveNudge('c', '2026-12-07', 'wednesday', '4');
   store.saveNudge('c', '2026-12-14', 'sunday', '5');
   store.saveNudge('c', '2026-12-14', 'wednesday');
   assert.deepEqual(store.nudges('c', '2026-12-14'),
     [{ kind: 'sunday', messageId: '5' }, { kind: 'wednesday', messageId: null }]);
   assert.deepEqual(store.nudges('other', '2026-12-14'), []);
-  store.dropWeek('c', '2026-12-14');
-  assert.deepEqual(store.nudges('c', '2026-12-14'), []);
+  assert.deepEqual(store.oldNudges('c', '2026-12-14'), ['4']);
+  store.dropOldNudges('c', '2026-12-14');
+  assert.deepEqual(store.oldNudges('c', '2026-12-21'), ['5']);
+  assert.deepEqual(store.nudges('c', '2026-12-07'), []);
   store.close();
 });
 

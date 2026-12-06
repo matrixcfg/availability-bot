@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nudgeMessage, planWeeks } from './availability.mjs';
+import { memberWeekPosts, nudgeMessage, planWeeks } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -78,4 +78,16 @@ test('a nudge pings only the players who reacted on no day, and there is none wh
   assert.equal(nudge.content, '<@1> <@3>\nStill need your reacts for **Monday 12/14 to Sunday 12/20** ⬆️ '
     + 'React ❌ on the days you can\'t play.\n-# 2 of 3 NØX players haven\'t reacted yet');
   assert.equal(nudgeMessage(['2'], new Set(['2']), 'week', 'NØX'), null);
+});
+
+test('a hand-posted week is found by its day posts with hour reactions, not by chat or closing lines', () => {
+  const monday = new Date('2026-12-07T00:00:00Z');
+  const messages = [
+    { id: 'a', mine: false, content: '# Monday 12/7', hasHours: true },
+    { id: 'b', mine: false, content: '# Sunday 12/13', hasHours: true },
+    { id: 'c', mine: false, content: 'can we play 12/8?', hasHours: false },
+    { id: 'd', mine: false, content: '# Monday 12/14', hasHours: true },
+    { id: 'e', mine: true, content: '## Tuesday 12/8', hasHours: true },
+  ];
+  assert.deepEqual(memberWeekPosts(messages, monday), ['a', 'b']);
 });

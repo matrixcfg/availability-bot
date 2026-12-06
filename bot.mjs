@@ -1,14 +1,14 @@
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
-  SlashCommandBuilder, SnowflakeUtil,
+  SlashCommandBuilder,
 } from 'discord.js';
 import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
-import { closingText, isClosing, nudgeMessage, planWeeks } from './availability.mjs';
+import { closingText, isClosing, memberWeekPosts, nudgeMessage, planWeeks } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
@@ -238,7 +238,7 @@ async function rotate() {
       if (removed) console.log(league + ' availability: removed ' + removed + ' old messages.');
       reported.delete(league);
       try {
-        const nudged = await oneAtATime(channel.id, () => nudge(channel, role));
+        const nudged = await oneAtATime(channel.id, () => nudge(channel, role, keepFrom));
         if (nudged !== null) console.log(league + ' availability nudge: ' + nudged + ' players pinged.');
         reported.delete(league + ' nudge');
       } catch (error) {
@@ -256,27 +256,53 @@ async function rotate() {
 }
 
 // Pings the league's players (members with its role) who have not reacted on any day of the week a nudge is due
-// for: Sunday evening for the coming week, Wednesday evening for this one (nudgeDue, week.mjs). Only for weeks the
-// bot posted, since it knows their messages. Each nudge is sent once; Wednesday's replaces Sunday's, and the
-// week's removal on Monday takes the last one with it. Returns how many were pinged, or null when none was due.
-async function nudge(channel, role) {
+// for: Sunday evening for the coming week, Wednesday evening for this one (nudgeDue, week.mjs). The week's posts are
+// the bot's (as recorded) and any a member posted by hand among the latest 100 messages. Each nudge is sent once;
+// Wednesday's replaces Sunday's, and a nudge is removed once its week is over (keepFrom, as the rotation keeps).
+// Returns how many were pinged, or null when none was due.
+async function nudge(channel, role, keepFrom) {
+  const before = keepFrom.toISOString().slice(0, 10);
+  for (const id of store.oldNudges(channel.id, before)) {
+    await channel.messages.delete(id).catch(error => {
+      if (error.code !== 10008) throw error;
+    });
+  }
+  store.dropOldNudges(channel.id, before);
+
   const due = nudgeDue(POLL_TIMEZONE);
   if (!due || !role) return null;
   const monday = due.monday.toISOString().slice(0, 10);
   const sent = store.nudges(channel.id, monday);
-  const week = store.weeks(channel.id).find(each => each.monday === monday);
-  if (!week || sent.some(each => each.kind === due.kind)) return null;
-  // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
-  if (Date.now() - SnowflakeUtil.timestampFrom(week.messageIds[0]) < 6 * 3600000) return null;
+  if (sent.some(each => each.kind === due.kind)) return null;
 
-  // Everyone who reacted with anything on any of the week's messages.
-  const reacted = new Set();
-  for (const id of week.messageIds) {
+  const posts = new Map();
+  for (const id of store.weeks(channel.id).find(each => each.monday === monday)?.messageIds ?? []) {
     const message = await channel.messages.fetch(id).catch(error => {
       if (error.code === 10008) return null; // deleted
       throw error;
     });
-    for (const reaction of message?.reactions.cache.values() ?? []) {
+    if (message) posts.set(message.id, message);
+  }
+  const slotOf = await slotReader(channel.guild);
+  const recent = [...(await channel.messages.fetch({ limit: 100 })).values()];
+  const records = recent.map(message => ({
+    id: message.id,
+    mine: message.author.id === client.user.id,
+    content: message.content,
+    hasHours: message.reactions.cache.some(reaction => {
+      const slot = slotOf(reaction.emoji);
+      return slot !== null && slot < 6;
+    }),
+  }));
+  for (const id of memberWeekPosts(records, due.monday)) posts.set(id, recent.find(message => message.id === id));
+  if (!posts.size) return null; // the week is not up
+  // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
+  if (Date.now() - Math.min(...[...posts.values()].map(message => message.createdTimestamp)) < 6 * 3600000) return null;
+
+  // Everyone who reacted with anything on any of the week's posts.
+  const reacted = new Set();
+  for (const message of posts.values()) {
+    for (const reaction of message.reactions.cache.values()) {
       for (let after; ;) {
         const users = await reaction.users.fetch({ limit: 100, after });
         for (const userId of users.keys()) reacted.add(userId);
@@ -299,7 +325,6 @@ async function nudge(channel, role) {
   if (message) {
     const posted = await channel.send({ content: message.content, allowedMentions: { users: message.missing.slice(0, 100) } });
     messageId = posted.id;
-    store.saveWeek(channel.id, monday, [...week.messageIds, posted.id]);
   }
   for (const each of sent) if (each.messageId) await channel.messages.delete(each.messageId).catch(() => {});
   store.saveNudge(channel.id, monday, due.kind, messageId);

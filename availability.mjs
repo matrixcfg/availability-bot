@@ -10,6 +10,15 @@ export const closingText = 'so put reacts in!!';
 // so /game skips them when looking for a day's post.
 export const isClosing = content => content.includes(closingText);
 
+// Whether a message is a member's own post for that day: it names the date and has hour reactions.
+// message: { mine, content, hasHours }, as planWeeks takes them.
+export const isMemberDayPost = (message, day) => !message.mine && message.hasHours && !isClosing(message.content)
+  && mentionsDate(message.content, day);
+
+// The ids of members' posts for any day of the week starting on monday, among the given messages.
+export const memberWeekPosts = (messages, monday) =>
+  messages.filter(message => weekDays(monday).some(day => isMemberDayPost(message, day))).map(message => message.id);
+
 // The nudge under a week for the league's players who have not reacted on any of its days.
 // players: the member IDs with the league role; reacted: a Set of the member IDs who reacted on any day.
 // Returns { missing, content }, or null when everyone has reacted.
@@ -55,8 +64,7 @@ export function planWeeks(messages, weeks, keepFrom, reference, recorded = []) {
     }
   }
   const isUp = day => dayPosts.some(each => each.day.getTime() === day.getTime())
-    || messages.some(message => !message.mine && message.hasHours && !isClosing(message.content)
-      && mentionsDate(message.content, day));
+    || messages.some(message => isMemberDayPost(message, day));
   const remove = new Set([
     ...[...dayPosts, ...closings].filter(each => !each.day || each.day < keepFrom).map(each => each.id),
     ...forget.flatMap(week => week.messageIds),

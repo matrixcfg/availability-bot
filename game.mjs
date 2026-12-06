@@ -1,0 +1,77 @@
+// Working out when a scheduled game starts, and the title its forum post gets.
+// A game belongs to an evening: midnight and early-morning times count as the end of the given date's evening,
+// the same way the schedule writes "Midnight" under the day it follows.
+import { parseDate, today } from './week.mjs';
+
+const maxAheadDays = 90;
+
+// '9pm', '9:30pm', '930pm', '10:30 PM', '21:00', '1130', 'midnight' or 'noon', optionally followed by 'est' or 'et'.
+// Returns minutes from the start of the given date (midnight is 1440), or null if it cannot be read.
+// Without am or pm, 1 to 11 are taken as evening hours and 12 as midnight, since games are played at night.
+export function parseTime(text) {
+  const value = text.trim().toLowerCase().replace(/\s+/g, '').replace(/(est|edt|et)$/, '');
+  if (value === 'midnight') return 24 * 60;
+  if (value === 'noon') return 12 * 60;
+  const match = /^(\d{1,2})(?::?(\d{2}))?(am|pm|a|p)?$/.exec(value);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2] ?? 0);
+  const suffix = match[3]?.[0];
+  if (minute > 59 || hour > 23) return null;
+  if (suffix && (hour === 0 || hour > 12)) return null;
+  if (suffix === 'p') hour = hour === 12 ? 12 : hour + 12;
+  else if (suffix === 'a') hour = hour === 12 ? 24 : hour < 6 ? hour + 24 : hour;
+  else if (hour === 0 || hour === 12) hour = 24;
+  else if (hour < 12) hour += 12;
+  return hour * 60 + minute;
+}
+
+// '9pm', '9:30pm', 'midnight', '12:30am'
+export function timeLabel(minutes) {
+  if (minutes === 24 * 60) return 'midnight';
+  if (minutes === 12 * 60) return 'noon';
+  const hour = Math.floor(minutes / 60) % 24;
+  const minute = minutes % 60;
+  const shown = hour % 12 || 12;
+  return shown + (minute ? ':' + String(minute).padStart(2, '0') : '') + (hour < 12 ? 'am' : 'pm');
+}
+
+function offsetMs(timezone, at) {
+  const name = new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'longOffset' })
+    .formatToParts(at).find(part => part.type === 'timeZoneName').value; // 'GMT-05:00', or 'GMT' for UTC
+  const match = /GMT([+-])(\d{2}):(\d{2})/.exec(name);
+  return match ? (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) * 60000 : 0;
+}
+
+// The moment a clock time on a date happens in the given timezone, daylight saving included.
+export function zonedTime(date, minutes, timezone) {
+  const wall = date.getTime() + minutes * 60000;
+  const guess = wall - offsetMs(timezone, new Date(wall));
+  return new Date(wall - offsetMs(timezone, new Date(guess)));
+}
+
+// 'ET' for America/New_York
+export function zoneLabel(timezone, at) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'shortGeneric' })
+    .formatToParts(at).find(part => part.type === 'timeZoneName').value;
+}
+
+// Reads the date and time a member typed. Throws an Error with a message for them when they are unusable.
+export function resolveGame(dateText, timeText, timezone, now = new Date()) {
+  const date = parseDate(dateText, today(timezone, now));
+  if (!date) throw new Error('Could not read "' + dateText + '" as a date. Use 12/12, 2026-12-12 or a weekday such as friday.');
+  const minutes = parseTime(timeText);
+  if (minutes === null) throw new Error('Could not read "' + timeText + '" as a time. Use 9pm, 10:30pm or midnight.');
+  const start = zonedTime(date, minutes, timezone);
+  if (start <= now) throw new Error('That time has already passed.');
+  if (start - now > maxAheadDays * 86400000) throw new Error('That game is more than ' + maxAheadDays + ' days away.');
+  return { date, minutes, start };
+}
+
+// 'NØX vs 5* 12/5 @ 10pm ET', or 'NØX vs EP (Chall) 12/4 @ midnight ET' with a note.
+// The date is the evening the game belongs to, even for a midnight game.
+export function gameTitle({ team, opponent, note, date, minutes, zone }) {
+  const day = (date.getUTCMonth() + 1) + '/' + date.getUTCDate();
+  return (team + ' vs ' + opponent + (note ? ' (' + note + ')' : '') + ' ' + day + ' @ ' + timeLabel(minutes) + ' ' + zone)
+    .slice(0, 100);
+}

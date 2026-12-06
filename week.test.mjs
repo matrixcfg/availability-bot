@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { heading, parseDate, rangeText, resolveDays, today } from './week.mjs';
+import { heading, parseDate, planDays, rangeText, readHeading, resolveDays, today } from './week.mjs';
 
 const zone = 'America/New_York';
 const friday = new Date('2026-12-04T18:00:00Z'); // Friday December 4, 2026
@@ -59,4 +59,41 @@ test('headings and the closing line name the days', () => {
   assert.equal(range(), 'the week');
   assert.equal(range('friday', 'sunday'), 'Friday 12/4 to Sunday 12/6');
   assert.equal(range('sat', 'sat'), 'Saturday 12/5');
+});
+
+test('the closing line says the week only for Monday to Sunday', () => {
+  const from = (start, count) => Array.from({ length: count }, (_, n) => new Date(Date.parse(start) + n * 86400000));
+  assert.equal(rangeText(from('2026-12-07', 7)), 'the week');
+  assert.equal(rangeText(from('2026-12-12', 7)), 'Saturday 12/12 to Friday 12/18');
+  assert.equal(rangeText(from('2026-12-07', 9)), 'Monday 12/7 to Tuesday 12/15');
+});
+
+test('day posts are recognised by their heading', () => {
+  const reference = new Date('2026-12-06T00:00:00Z');
+  assert.equal(iso(readHeading('## Monday 12/7', reference)), '2026-12-07');
+  assert.equal(iso(readHeading('## Saturday 1/2', reference)), '2027-01-02');
+  assert.equal(readHeading('Availability is up for the week so put reacts in!!', reference), null);
+  assert.equal(readHeading('Monday 12/7 can anyone play?', reference), null);
+});
+
+test('only new days are posted, and days that have passed are removed', () => {
+  const d = text => new Date(text + 'T00:00:00Z');
+  const isos = list => list.map(iso);
+  const week = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'].map(d);
+
+  // Adding two days on the Monday of the week that is up: only those two are posted, nothing is removed.
+  const add = planDays(week, [d('2026-12-14'), d('2026-12-15')], d('2026-12-07'));
+  assert.deepEqual(isos(add.post), ['2026-12-14', '2026-12-15']);
+  assert.deepEqual(add.remove, []);
+  assert.equal(add.days.length, 9);
+
+  // A new week posted on Saturday: Monday to Friday go, Saturday and Sunday stay with their reactions.
+  const next = planDays(week, week.map(day => new Date(day.getTime() + 7 * 86400000)), d('2026-12-12'));
+  assert.equal(next.post.length, 7);
+  assert.deepEqual(isos(next.remove), ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11']);
+  assert.deepEqual(isos(next.days), ['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16',
+    '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
+
+  // Days already up are never posted twice.
+  assert.deepEqual(planDays(week, [d('2026-12-12'), d('2026-12-13')], d('2026-12-09')).post, []);
 });

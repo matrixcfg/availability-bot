@@ -22,6 +22,18 @@ Members react on each day with every hour they can play. Discord shows the count
 
 Dates can be written `12/14`, `12/14/2026`, `2026-12-14`, or as a weekday (`friday`, `fri`), which means the next one, counting today. A range can be up to 14 days and must start within the next 60 days. Add `ping:@Role` to any of these to notify a role in the closing line.
 
+## One set of days per channel
+
+Each availability channel holds a single set of day posts, the days still to come. Every `/availability` run:
+
+- posts only the days asked for that are not up yet. Days already up keep their posts and reactions.
+- removes the bot's posts for days that have passed.
+- moves the closing line to the bottom, naming every day now up (and pinging the role, if given).
+
+So `/availability` on a Saturday posts next week and clears Monday to Friday, while Saturday and Sunday stay. To add a couple of days that were not listed, give just those days: `/availability start:12/14 end:12/15` adds Monday 12/14 and Tuesday 12/15 under the days already up. New days always go at the bottom, so add days later than the ones up to keep them in date order.
+
+The bot only removes its own posts, and only looks through the channel's latest 100 messages for them. Members' posts, such as their own availability posts, are left alone.
+
 ## Scheduling a game
 
 `/game` puts a locked-in league game on the calendar:

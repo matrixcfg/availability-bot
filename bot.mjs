@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { openStore } from './store.mjs';
-import { heading, rangeText, resolveDays } from './week.mjs';
+import { heading, planDays, rangeText, readHeading, resolveDays, today } from './week.mjs';
 
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
@@ -66,7 +66,7 @@ const store = openStore(join(DATA_DIR, 'bot.db'));
 
 const availabilityCommand = new SlashCommandBuilder()
   .setName('availability')
-  .setDescription('Post an availability check in this channel (the coming week unless you give dates)')
+  .setDescription('Post availability days here (the coming week unless you give dates). Days already up are kept.')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addStringOption(option => option.setName('start')
     .setDescription('First day, e.g. 12/14 or friday. Alone, it posts seven days from this date.'))
@@ -128,18 +128,42 @@ async function post(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const emojis = await reactions(interaction.guild);
 
+  // The channel keeps one set of day posts: days already up stay (with their reactions), only missing days
+  // are posted, and the bot's posts for days that have passed are removed. The bot's own posts are found
+  // by their text, so posts made before it worked this way are handled too.
+  const first = today(POLL_TIMEZONE);
+  const mine = [...(await channel.messages.fetch({ limit: 100 })).values()]
+    .filter(message => message.author.id === client.user.id);
+  const dayPosts = mine.map(message => ({ message, day: readHeading(message.content, first) })).filter(each => each.day);
+  const closings = mine.filter(message => message.content.includes(closingText));
+  const plan = planDays(dayPosts.map(each => each.day), days, first);
+  if (!plan.post.length) return interaction.editReply(rangeText(days) + ' is already up in this channel.');
+
   // Headings first, then the reactions, and the ping last so nobody is called to a half-built post.
   const messages = [];
-  for (const day of days) messages.push(await channel.send('## ' + heading(day)));
+  for (const day of plan.post) messages.push(await channel.send('## ' + heading(day)));
   for (const message of messages) {
     for (const emoji of emojis) await message.react(emoji);
   }
+  // The closing line moves to the bottom and names every day now up.
   await channel.send({
-    content: (role ? '<@&' + role.id + '>\n' : '') + 'Availability is up for ' + rangeText(days) + ' so put reacts in!!',
+    content: (role ? '<@&' + role.id + '>\n' : '') + 'Availability is up for ' + rangeText(plan.days) + ' ' + closingText,
     allowedMentions: { parse: [], roles: role ? [role.id] : [] },
   });
-  return interaction.editReply('Availability posted.');
+  const stale = [...closings, ...dayPosts.filter(each => each.day < first).map(each => each.message)];
+  for (const message of stale) {
+    await message.delete().catch(error => console.error('Could not remove an old availability post:', error.message));
+  }
+  const kept = dayPosts.filter(each => each.day >= first).map(each => each.day);
+  const early = kept.length && plan.post.some(day => day < Math.max(...kept))
+    ? ' Some new days come before days already up, so they are out of date order.' : '';
+  return interaction.editReply('Posted ' + plan.post.map(heading).join(', ') + '.'
+    + (plan.remove.length ? ' Removed ' + plan.remove.length + ' day' + (plan.remove.length === 1 ? '' : 's') + ' that had passed.' : '')
+    + early);
 }
+
+// The end of the closing line under the day posts; also how the bot finds its old closing lines.
+const closingText = 'so put reacts in!!';
 
 // A role setting is an ID or a role name. Returns null when none is set.
 // Roles that belong to a bot are skipped when matching by name: in NØX the bot's own role is also called NØX.

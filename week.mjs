@@ -72,8 +72,30 @@ export function resolveDays(startText, endText, timezone, now = new Date()) {
   return Array.from({ length: count }, (_, offset) => addDays(start, offset));
 }
 
-// How the closing line names the days: 'the week', 'Friday 12/4' or 'Friday 12/4 to Sunday 12/6'.
+// How the closing line names the days (in date order): 'the week' for Monday to Sunday,
+// otherwise 'Friday 12/4' or 'Friday 12/4 to Sunday 12/6'.
 export function rangeText(days) {
-  if (days.length === 7) return 'the week';
+  const week = days.length === 7 && days[0].getUTCDay() === 1 && days[6] - days[0] === 6 * dayMs;
+  if (week) return 'the week';
   return days.length === 1 ? heading(days[0]) : heading(days[0]) + ' to ' + heading(days.at(-1));
+}
+
+// The day a bot day post is for, from its text ('## Monday 12/7'), or null for any other message.
+export function readHeading(content, reference) {
+  const match = /^## [A-Za-z]+day (\d{1,2}\/\d{1,2})$/.exec(content.trim());
+  return match ? parseDate(match[1], reference) : null;
+}
+
+// Works out what /availability changes in a channel, so it only ever holds the days still to come.
+//   listed: the days already posted there; wanted: the days asked for; first: today.
+// Returns { post, remove, days }: the wanted days not yet up, the listed days that have passed,
+// and every day up once that is done, in date order.
+export function planDays(listed, wanted, first) {
+  const key = date => date.getTime();
+  listed = [...new Map(listed.map(day => [key(day), day])).values()];
+  const up = new Set(listed.map(key));
+  const post = [...new Map(wanted.filter(day => !up.has(key(day))).map(day => [key(day), day])).values()];
+  const remove = listed.filter(day => day < first);
+  const days = [...listed.filter(day => day >= first), ...post].sort((a, b) => a - b);
+  return { post, remove, days };
 }

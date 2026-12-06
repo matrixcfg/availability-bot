@@ -19,11 +19,15 @@ The bot keeps each league's availability channel (`CBL_AVAILABILITY_ID`, `PXL_AV
 | When | What happens |
 | --- | --- |
 | **Saturday, noon** | Next week goes up under this week, and the closing line pings the league's role (`CBL_ROLE`, `PXL_ROLE`). |
+| **Sunday, 6pm** | Players with the league's role who haven't reacted on any day of next week get pinged in one message under it. |
+| **Wednesday, 6pm** | Anyone still missing from this week gets pinged again; this message replaces Sunday's. |
 | **Monday, noon** | Last week's posts are removed, leaving just the new week. Noon, not midnight, so a Sunday midnight game still has its post. |
 
 So the channel holds one week, or two from Saturday noon to Monday noon. A week that is already up is never posted again, and that includes a week a member posted by hand: any message naming one of the week's dates (like `Monday 12/7`) with hour reactions counts. The bot remembers each week it posts (in `bot.db`), so a busy channel where chat pushes the posts out of view never gets a week twice, and old weeks are still removed. It only ever removes its own posts; members' posts are left alone. A week posted by hand is spotted among the channel's latest 100 messages.
 
 The bot checks every 5 minutes, so it catches up after a restart. If it was offline over Saturday noon, the week goes up as soon as it is back.
+
+A nudge pings only players who reacted to nothing that week; any reaction on any day (an hour or ❌) counts. It needs the league's role (`CBL_ROLE`, `PXL_ROLE`) and **Server Members Intent**, and it only covers weeks the bot posted itself. Nobody missing means no message. A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first.
 
 `/availability` does the same by hand, in any channel: it posts a week if it is not up yet and removes the bot's posts for weeks that are over.
 
@@ -118,7 +122,7 @@ It reads the pages' HTML, so a redesign of callofduty.com can break it. The log 
 ## Setup
 
 1. Install Node.js 24 or later.
-2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. Under Bot, turn on **Message Content Intent** (to read availability posts members make) and **Server Members Intent**: Discord only lists a thread's followers to bots that have it.
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. Under Bot, turn on **Message Content Intent** (to read availability posts members make) and **Server Members Intent**: Discord only lists a thread's followers, and who has a role (for the availability nudges), to bots that have it.
 3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History. For `/game` it needs Create Events in the server, and View Channel, Create Posts, Send Messages in Posts, Attach Files (for the calendar file) and Manage Posts (to clear followers) in both schedule-lineups forums (they are private, so add the bot to them).
 4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
 5. Add two emojis to the server named `keycap_11` and `keycap_12` (Discord has no standard 11 or 12).
@@ -160,12 +164,12 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 
 - `bot.mjs` registers the commands, posts the availability messages and reactions, and creates the game events and posts.
 - `week.mjs` reads dates and works out which weeks should be up, and when.
-- `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove.
+- `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove, and writes the nudge for players who haven't reacted.
 - `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
 - `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.
 - `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
-- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and the Twitch list in SQLite (Node's built-in `node:sqlite`).
+- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
 `npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs` and `store.mjs`.

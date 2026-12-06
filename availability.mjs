@@ -10,6 +10,20 @@ export const closingText = 'so put reacts in!!';
 // so /game skips them when looking for a day's post.
 export const isClosing = content => content.includes(closingText);
 
+// The nudge under a week for the league's players who have not reacted on any of its days.
+// players: the member IDs with the league role; reacted: a Set of the member IDs who reacted on any day.
+// Returns { missing, content }, or null when everyone has reacted.
+export function nudgeMessage(players, reacted, weekLabel, roleName) {
+  const missing = players.filter(id => !reacted.has(id));
+  if (!missing.length) return null;
+  return {
+    missing,
+    content: missing.map(id => '<@' + id + '>').join(' ') + '\n'
+      + 'Still need your reacts for **' + weekLabel + '** ⬆️ React ❌ on the days you can\'t play.\n'
+      + '-# ' + missing.length + ' of ' + players.length + ' ' + roleName + ' players haven\'t reacted yet',
+  };
+}
+
 // messages: the channel's recent messages, oldest first, each { id, mine, content, hasHours }:
 //   mine is true for the bot's own posts, hasHours when it has at least one hour reaction (7 to 12).
 // weeks: the Mondays of the weeks that should be up. keepFrom: the Monday of the oldest week to keep.

@@ -43,6 +43,19 @@ test('posted availability weeks are kept per channel until dropped', () => {
   store.close();
 });
 
+test('nudges are remembered per week and go when the week is dropped', () => {
+  const store = openStore(':memory:');
+  store.saveWeek('c', '2026-12-14', ['1']);
+  store.saveNudge('c', '2026-12-14', 'sunday', '5');
+  store.saveNudge('c', '2026-12-14', 'wednesday');
+  assert.deepEqual(store.nudges('c', '2026-12-14'),
+    [{ kind: 'sunday', messageId: '5' }, { kind: 'wednesday', messageId: null }]);
+  assert.deepEqual(store.nudges('other', '2026-12-14'), []);
+  store.dropWeek('c', '2026-12-14');
+  assert.deepEqual(store.nudges('c', '2026-12-14'), []);
+  store.close();
+});
+
 test('Twitch channels keep their live post until it is cleared, and re-adding one keeps it', () => {
   const store = openStore(':memory:');
   store.addStreamer({ userId: '9', login: 'matrixcfg', name: 'matrixcfg' });

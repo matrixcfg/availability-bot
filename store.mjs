@@ -26,6 +26,17 @@ export function openStore(file) {
     message_ids TEXT NOT NULL,     -- JSON: the day posts and the closing line
     PRIMARY KEY (channel_id, monday)
   )`);
+  // The nudges sent under each week, so each is sent once and the Sunday one can go when Wednesday's is sent.
+  db.exec(`CREATE TABLE IF NOT EXISTS availability_nudge (
+    channel_id TEXT NOT NULL,
+    monday TEXT NOT NULL,          -- the week's Monday, as 2026-12-07
+    kind TEXT NOT NULL,            -- 'sunday' or 'wednesday'
+    message_id TEXT,               -- null when nobody needed a nudge
+    PRIMARY KEY (channel_id, monday, kind)
+  )`);
+  const getNudges = db.prepare('SELECT kind, message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday = ? ORDER BY kind');
+  const saveNudge = db.prepare('INSERT OR REPLACE INTO availability_nudge (channel_id, monday, kind, message_id) VALUES (?, ?, ?, ?)');
+  const dropNudges = db.prepare('DELETE FROM availability_nudge WHERE channel_id = ? AND monday = ?');
   // The Twitch channels whose go-live posts the bot makes, and each one's current live post.
   db.exec(`CREATE TABLE IF NOT EXISTS twitch_streamer (
     user_id TEXT PRIMARY KEY,      -- Twitch's ID for the channel; the login can change
@@ -81,7 +92,10 @@ export function openStore(file) {
     // [{ monday, messageIds }], oldest first
     weeks: channelId => getWeeks.all(channelId)
       .map(row => ({ monday: row.monday, messageIds: JSON.parse(row.message_ids) })),
-    dropWeek: (channelId, monday) => { dropWeek.run(channelId, monday); },
+    dropWeek: (channelId, monday) => { dropWeek.run(channelId, monday); dropNudges.run(channelId, monday); },
+    // [{ kind, messageId }]: the nudges sent under that week
+    nudges: (channelId, monday) => getNudges.all(channelId, monday).map(row => ({ ...row })),
+    saveNudge: (channelId, monday, kind, messageId = null) => { saveNudge.run(channelId, monday, kind, messageId); },
     // [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince }], by login
     streamers: () => getStreamers.all().map(row => ({ ...row })),
     // Adds a channel, or updates its login, name and picture if it is already there.

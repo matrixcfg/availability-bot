@@ -91,6 +91,18 @@ export function rotation(timezone, now = new Date()) {
   return { weeks, keepFrom };
 }
 
+// When players who have not reacted get a nudge: Sunday from 6pm for the coming week (up since Saturday noon),
+// and Wednesday from 6pm for the week under way. Returns { monday, kind } while one is due that day, else null.
+// kind ('sunday' or 'wednesday') tells the two apart, so each is sent once.
+const nudgeHour = 18;
+export function nudgeDue(timezone, now = new Date()) {
+  const first = today(timezone, now);
+  if (hourIn(timezone, now) < nudgeHour) return null;
+  if (first.getUTCDay() === 0) return { monday: addDays(first, 1), kind: 'sunday' };
+  if (first.getUTCDay() === 3) return { monday: mondayOf(first), kind: 'wednesday' };
+  return null;
+}
+
 // The day a bot day post is for, from its text ('## Monday 12/7'), or null for any other message.
 export function readHeading(content, reference) {
   const match = /^## [A-Za-z]+day (\d{1,2}\/\d{1,2})$/.exec(content.trim());

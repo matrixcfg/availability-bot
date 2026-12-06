@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planWeeks } from './availability.mjs';
+import { nudgeMessage, planWeeks } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -70,4 +70,12 @@ test('a week the bot recorded is never posted again, and its messages go with it
   assert.deepEqual(midweek.forget, ['2026-12-07']);
   const kept = planWeeks(chatty, [d('2026-12-14')], d('2026-12-07'), d('2026-12-12'), recorded);
   assert.deepEqual([kept.post, kept.remove, kept.forget], [[], [], []]);
+});
+
+test('a nudge pings only the players who reacted on no day, and there is none when everyone did', () => {
+  const nudge = nudgeMessage(['1', '2', '3'], new Set(['2', '9']), 'Monday 12/14 to Sunday 12/20', 'NØX');
+  assert.deepEqual(nudge.missing, ['1', '3']);
+  assert.equal(nudge.content, '<@1> <@3>\nStill need your reacts for **Monday 12/14 to Sunday 12/20** ⬆️ '
+    + 'React ❌ on the days you can\'t play.\n-# 2 of 3 NØX players haven\'t reacted yet');
+  assert.equal(nudgeMessage(['2'], new Set(['2']), 'week', 'NØX'), null);
 });

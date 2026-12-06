@@ -1,19 +1,19 @@
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
-  SlashCommandBuilder,
+  SlashCommandBuilder, SnowflakeUtil,
 } from 'discord.js';
 import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
-import { closingText, isClosing, planWeeks } from './availability.mjs';
+import { closingText, isClosing, nudgeMessage, planWeeks } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
-  addDays, comingWeek, heading, mondayOf, rotation, today, weekDays, weekText,
+  addDays, comingWeek, heading, mondayOf, nudgeDue, rotation, today, weekDays, weekText,
 } from './week.mjs';
 
 const {
@@ -237,11 +237,73 @@ async function rotate() {
       for (const monday of posted) console.log(league + ' availability posted for ' + weekText(monday) + '.');
       if (removed) console.log(league + ' availability: removed ' + removed + ' old messages.');
       reported.delete(league);
+      try {
+        const nudged = await oneAtATime(channel.id, () => nudge(channel, role));
+        if (nudged !== null) console.log(league + ' availability nudge: ' + nudged + ' players pinged.');
+        reported.delete(league + ' nudge');
+      } catch (error) {
+        if (!reported.has(league + ' nudge')) {
+          console.error('Could not nudge ' + league + ' players:', error.code === 50001
+            ? 'turn on Server Members Intent for the bot in the Discord Developer Portal.' : error.message);
+        }
+        reported.add(league + ' nudge');
+      }
     } catch (error) {
       if (!reported.has(league)) console.error('Could not update ' + league + ' availability:', error.message);
       reported.add(league);
     }
   }
+}
+
+// Pings the league's players (members with its role) who have not reacted on any day of the week a nudge is due
+// for: Sunday evening for the coming week, Wednesday evening for this one (nudgeDue, week.mjs). Only for weeks the
+// bot posted, since it knows their messages. Each nudge is sent once; Wednesday's replaces Sunday's, and the
+// week's removal on Monday takes the last one with it. Returns how many were pinged, or null when none was due.
+async function nudge(channel, role) {
+  const due = nudgeDue(POLL_TIMEZONE);
+  if (!due || !role) return null;
+  const monday = due.monday.toISOString().slice(0, 10);
+  const sent = store.nudges(channel.id, monday);
+  const week = store.weeks(channel.id).find(each => each.monday === monday);
+  if (!week || sent.some(each => each.kind === due.kind)) return null;
+  // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
+  if (Date.now() - SnowflakeUtil.timestampFrom(week.messageIds[0]) < 6 * 3600000) return null;
+
+  // Everyone who reacted with anything on any of the week's messages.
+  const reacted = new Set();
+  for (const id of week.messageIds) {
+    const message = await channel.messages.fetch(id).catch(error => {
+      if (error.code === 10008) return null; // deleted
+      throw error;
+    });
+    for (const reaction of message?.reactions.cache.values() ?? []) {
+      for (let after; ;) {
+        const users = await reaction.users.fetch({ limit: 100, after });
+        for (const userId of users.keys()) reacted.add(userId);
+        if (users.size < 100) break;
+        after = users.lastKey();
+      }
+    }
+  }
+  // Listing members needs Server Members Intent turned on in the Developer Portal (not in the client's intents).
+  const players = [];
+  for (let after = '0'; ;) {
+    const page = await channel.guild.members.list({ limit: 1000, after });
+    for (const member of page.values()) if (!member.user.bot && member.roles.cache.has(role.id)) players.push(member.id);
+    if (page.size < 1000) break;
+    after = page.lastKey();
+  }
+
+  const message = nudgeMessage(players, reacted, weekText(due.monday), role.name);
+  let messageId = null;
+  if (message) {
+    const posted = await channel.send({ content: message.content, allowedMentions: { users: message.missing.slice(0, 100) } });
+    messageId = posted.id;
+    store.saveWeek(channel.id, monday, [...week.messageIds, posted.id]);
+  }
+  for (const each of sent) if (each.messageId) await channel.messages.delete(each.messageId).catch(() => {});
+  store.saveNudge(channel.id, monday, due.kind, messageId);
+  return message ? message.missing.length : 0;
 }
 
 // A role setting is an ID or a role name. Returns null when none is set.

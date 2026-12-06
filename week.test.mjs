@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comingWeek, heading, mondayOf, parseDate, readHeading, rotation, today, weekDays, weekText } from './week.mjs';
+import { comingWeek, heading, mondayOf, nudgeDue, parseDate, readHeading, rotation, today, weekDays, weekText } from './week.mjs';
 
 const zone = 'America/New_York';
 const iso = date => date && date.toISOString().slice(0, 10);
@@ -51,6 +51,19 @@ test('next week goes up Saturday noon and last week comes down Monday noon', () 
   // Monday: last week stays until noon, through any Sunday midnight game.
   assert.deepEqual(state('2026-12-14T01:00:00-05:00'), { weeks: ['2026-12-14'], keepFrom: '2026-12-07' });
   assert.deepEqual(state('2026-12-14T12:00:00-05:00'), { weeks: ['2026-12-14'], keepFrom: '2026-12-14' });
+});
+
+test('nudges are due Sunday evening for the coming week and Wednesday evening for this one', () => {
+  const due = text => {
+    const result = nudgeDue(zone, at(text));
+    return result && { monday: iso(result.monday), kind: result.kind };
+  };
+  assert.equal(due('2026-12-13T17:59:00-05:00'), null);
+  assert.deepEqual(due('2026-12-13T18:00:00-05:00'), { monday: '2026-12-14', kind: 'sunday' });
+  assert.deepEqual(due('2026-12-13T23:59:00-05:00'), { monday: '2026-12-14', kind: 'sunday' });
+  assert.equal(due('2026-12-14T00:30:00-05:00'), null); // Monday
+  assert.deepEqual(due('2026-12-16T18:00:00-05:00'), { monday: '2026-12-14', kind: 'wednesday' });
+  assert.equal(due('2026-12-17T19:00:00-05:00'), null); // Thursday
 });
 
 test('day posts are recognised by their heading', () => {

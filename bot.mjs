@@ -5,7 +5,7 @@ import {
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
-import { gameTitle, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { gameTitle, googleCalendarUrl, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { openStore } from './store.mjs';
 import { heading, rangeText, resolveDays } from './week.mjs';
 
@@ -226,6 +226,13 @@ async function game(interaction) {
     entityMetadata: { location: (league + ' · ' + matchup).slice(0, 100) },
     description: league + ' game: ' + matchup + '.',
   });
+  const calendar = googleCalendarUrl({
+    title: league + ': ' + matchup,
+    start: when.start,
+    end: new Date(when.start.getTime() + gameLength),
+    details: league + ' game: ' + matchup + '. Lineup in #' + forum.name + ' on Discord. Event: ' + event.url,
+    location: league + ' · ' + matchup,
+  });
   let post;
   try {
     post = await forum.threads.create({
@@ -236,7 +243,7 @@ async function game(interaction) {
           '**' + league + '** · ' + matchup,
           '<t:' + unix + ':F> (<t:' + unix + ':R>)',
           line,
-          'Tap **Interested** on the event for a reminder, or use its menu to add it to your calendar: ' + event.url,
+          '📅 [Add to Google Calendar](<' + calendar + '>) · Tap **Interested** on the [event](' + event.url + ') for a Discord reminder',
         ].filter(Boolean).join('\n'),
         allowedMentions: { parse: [], roles: role ? [role.id] : [], users: players },
       },

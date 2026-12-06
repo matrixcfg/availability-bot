@@ -33,6 +33,13 @@ export function slotIndex(minutes) {
   return hour >= 19 && hour <= 24 ? hour - 19 : null;
 }
 
+// A link that opens Google Calendar's new-event page filled in with the game, so it can be saved from a phone.
+export function googleCalendarUrl({ title, start, end, details, location }) {
+  const stamp = date => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''); // 20261213T030000Z
+  const query = new URLSearchParams({ action: 'TEMPLATE', text: title, dates: stamp(start) + '/' + stamp(end), details, location });
+  return 'https://calendar.google.com/calendar/render?' + query;
+}
+
 // How many players each /game size puts in the lineup. 6 is the most any game has.
 export const teamSizes = { '5v5': 5, '5v5+': 6, '6v6': 6 };
 

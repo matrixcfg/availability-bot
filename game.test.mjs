@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomInt } from 'node:crypto';
-import { gameTitle, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { gameTitle, googleCalendarUrl, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -42,6 +42,19 @@ test('the lineup is filled to the team size and everyone else is a sub', () => {
   const counts = Object.fromEntries(players.map(p => [p, 0]));
   for (let run = 0; run < 5000; run++) for (const p of pickLineup(players, 6, randomInt).lineup) counts[p]++;
   for (const p of players) assert.ok(counts[p] > 2700 && counts[p] < 3300, p + ': ' + counts[p]);
+});
+
+test('the Google Calendar link carries the game in UTC', () => {
+  const game = resolveGame('12/5', '10pm', zone, now);
+  const url = new URL(googleCalendarUrl({
+    title: 'CBL: NØX vs 5*', start: game.start, end: new Date(game.start.getTime() + 2 * 3600000),
+    details: 'Lineup: https://discord.com/channels/1/2', location: 'CBL · NØX vs 5*',
+  }));
+  assert.equal(url.origin + url.pathname, 'https://calendar.google.com/calendar/render');
+  assert.equal(url.searchParams.get('action'), 'TEMPLATE');
+  assert.equal(url.searchParams.get('text'), 'CBL: NØX vs 5*');
+  assert.equal(url.searchParams.get('dates'), '20261206T030000Z/20261206T050000Z');
+  assert.equal(url.searchParams.get('details'), 'Lineup: https://discord.com/channels/1/2');
 });
 
 test('labels round-trip', () => {

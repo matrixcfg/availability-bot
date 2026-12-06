@@ -64,6 +64,10 @@ STYLE = """
   .menu div { padding: 6px 8px; border-radius: 4px; font-size: 14px; }
   .menu .on { background: #404249; }
   .menu span { color: #949ba4; font-size: 12px; margin-left: 8px; }
+  .file { display: inline-flex; align-items: center; gap: 10px; background: #2b2d31; border: 1px solid #232428;
+          border-radius: 8px; padding: 10px 14px; margin-top: 8px; min-width: 260px; }
+  .file-icon { font-size: 26px; }
+  .file .size { color: #949ba4; font-size: 12px; }
 </style>
 """
 
@@ -120,8 +124,9 @@ def lineup_post(spots, subs, hover=None, extra=''):
             '<div class="line"><b>CBL</b> · <span class="stamp">Saturday, December 12, 2026 10:00 PM</span>'
             ' (<span class="stamp">in 2 days</span>)</div><div style="height:10px"></div>'
             f'{lines}{sub_line}<div style="height:10px"></div>'
-            '<div class="sub">6v6 · picked at random from 10pm reacts on <a>Saturday 12/12</a> · 📅 <a>Google Calendar</a>'
-            ' · <a>Discord event</a></div>'
+            '<div class="sub">6v6 · picked at random from 10pm reacts on <a>Saturday 12/12</a> · 📅 Phone: open the file below.'
+            ' Computer: <a>Google Calendar</a> · <a>Discord event</a></div>'
+            '<div class="file"><div class="file-icon">📅</div><div><a>add-to-calendar.ics</a><div class="size">512 bytes</div></div></div>'
             f'<div class="buttons">{take}{drop}</div>')
     return page('<div class="title"><span class="tag">#schedule-lineup</span>NØX vs 5* 12/12 @ 10pm ET</div>'
                 + bot_message('Today at 6:30 PM', body) + extra)

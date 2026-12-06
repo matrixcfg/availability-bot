@@ -26,6 +26,23 @@ export function openStore(file) {
     message_ids TEXT NOT NULL,     -- JSON: the day posts and the closing line
     PRIMARY KEY (channel_id, monday)
   )`);
+  // The Twitch channels whose go-live posts the bot makes, and each one's current live post.
+  db.exec(`CREATE TABLE IF NOT EXISTS twitch_streamer (
+    user_id TEXT PRIMARY KEY,      -- Twitch's ID for the channel; the login can change
+    login TEXT NOT NULL,
+    name TEXT NOT NULL,            -- the display name
+    avatar TEXT,
+    message_id TEXT,               -- the live post, null when there is none
+    stream_id TEXT,                -- the stream it was posted for
+    shown TEXT,                    -- the title and game it shows
+    offline_since INTEGER          -- when the stream went missing, in ms since 1970
+  )`);
+  const twitchColumns = 'user_id AS userId, login, name, avatar, message_id AS messageId, stream_id AS streamId, shown, offline_since AS offlineSince';
+  const getStreamers = db.prepare('SELECT ' + twitchColumns + ' FROM twitch_streamer ORDER BY login');
+  const addStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar) VALUES (?, ?, ?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar`);
+  const setLive = db.prepare('UPDATE twitch_streamer SET message_id = ?, stream_id = ?, shown = ?, offline_since = ? WHERE user_id = ?');
+  const dropStreamer = db.prepare('DELETE FROM twitch_streamer WHERE user_id = ?');
   const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
   const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
   const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
@@ -58,6 +75,14 @@ export function openStore(file) {
     weeks: channelId => getWeeks.all(channelId)
       .map(row => ({ monday: row.monday, messageIds: JSON.parse(row.message_ids) })),
     dropWeek: (channelId, monday) => { dropWeek.run(channelId, monday); },
+    // [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince }], by login
+    streamers: () => getStreamers.all().map(row => ({ ...row })),
+    // Adds a channel, or updates its login, name and picture if it is already there.
+    addStreamer: ({ userId, login, name, avatar = null }) => { addStreamer.run(userId, login, name, avatar); },
+    setLive: (userId, { messageId = null, streamId = null, shown = null, offlineSince = null }) => {
+      setLive.run(messageId, streamId, shown, offlineSince, userId);
+    },
+    dropStreamer: userId => { dropStreamer.run(userId); },
     close: () => db.close(),
   };
 }

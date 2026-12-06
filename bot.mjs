@@ -10,6 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { closingText, isClosing, planWeeks } from './availability.mjs';
 import { openStore } from './store.mjs';
+import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
   addDays, comingWeek, heading, mondayOf, rotation, today, weekDays, weekText,
 } from './week.mjs';
@@ -17,7 +18,7 @@ import {
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
-  LEADER_ROLE = 'Leaders',
+  LEADER_ROLE = 'Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
@@ -60,6 +61,9 @@ for (const [league, { forum, availability }] of Object.entries(leagues)) {
   if (forum && !/^\d{17,20}$/.test(forum)) throw new Error(league + '_FORUM_ID must be a channel ID.');
   if (availability && !/^\d{17,20}$/.test(availability)) throw new Error(league + '_AVAILABILITY_ID must be a channel ID.');
 }
+if (TWITCH_CHANNEL_ID && !/^\d{17,20}$/.test(TWITCH_CHANNEL_ID)) throw new Error('TWITCH_CHANNEL_ID must be a channel ID.');
+// Go-live posts need both the Twitch app's ID and secret; without them /twitch says how to set it up.
+const twitch = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET ? twitchApi(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET) : null;
 const hour = 3600000;
 const gameLength = 2 * hour; // how long the Discord event says a game lasts
 const unfollowAfter = 4 * hour; // after the start time, everyone is removed from the lineup post
@@ -105,6 +109,16 @@ const lineupCommand = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('swap').setDescription('Replace a starter with someone else in the same spot')
     .addUserOption(option => option.setName('out').setDescription('The starter coming out').setRequired(true))
     .addUserOption(option => option.setName('in').setDescription('Who goes in').setRequired(true)));
+
+const twitchCommand = new SlashCommandBuilder()
+  .setName('twitch')
+  .setDescription('Choose whose Twitch streams get a post when they go live')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('add').setDescription('Post when this Twitch channel goes live')
+    .addStringOption(option => option.setName('channel').setDescription('Twitch name or link, e.g. jflair_wo0').setRequired(true)))
+  .addSubcommand(sub => sub.setName('remove').setDescription('Stop posting for this Twitch channel')
+    .addStringOption(option => option.setName('channel').setDescription('Twitch name or link').setRequired(true)))
+  .addSubcommand(sub => sub.setName('list').setDescription('Show the Twitch channels the bot posts for'));
 
 const needed = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
@@ -491,6 +505,110 @@ async function sweep() {
   }
 }
 
+// /twitch add, remove and list.
+async function twitchSetup(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const sub = interaction.options.getSubcommand();
+  const streamers = store.streamers();
+  if (sub === 'list') {
+    if (!streamers.length) return reply('No Twitch channels yet. Add one with `/twitch add`.');
+    const lines = streamers.map(each => '- [' + each.name + '](<https://www.twitch.tv/' + each.login + '>)' + (each.messageId ? ' 🔴 live' : ''));
+    const where = TWITCH_CHANNEL_ID ? 'Go-live posts go in <#' + TWITCH_CHANNEL_ID + '>:' : 'Go-live posts are off until TWITCH_CHANNEL_ID is set:';
+    return reply(where + '\n' + lines.join('\n'));
+  }
+  const login = readLogin(interaction.options.getString('channel', true));
+  if (!login) return reply('That is not a Twitch name: use the name from the channel link, like `jflair_wo0`.');
+  if (sub === 'remove') {
+    const streamer = streamers.find(each => each.login === login);
+    if (!streamer) return reply('**' + login + '** is not on the list.');
+    if (streamer.messageId && TWITCH_CHANNEL_ID) await deleteMessage(TWITCH_CHANNEL_ID, streamer.messageId);
+    store.dropStreamer(streamer.userId);
+    return reply('Removed **' + streamer.name + '**' + (streamer.messageId ? ', and took down their live post.' : '.'));
+  }
+  if (!twitch || !TWITCH_CHANNEL_ID) {
+    return reply('Twitch posts are not set up: TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET and TWITCH_CHANNEL_ID need setting where the bot runs.');
+  }
+  if (streamers.length >= 25) return reply('The list is full (25 channels). Remove someone first.');
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const [user] = await twitch.users([login]);
+  if (!user) return interaction.editReply('There is no Twitch channel called **' + login + '**.');
+  store.addStreamer({ userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
+  const problem = await checkLive().then(() => null, error => error.message); // posts now if they are live
+  return interaction.editReply('Added **' + user.display_name + '**. When they go live it is posted in <#' + TWITCH_CHANNEL_ID + '>.'
+    + (problem ? '\n⚠️ But posting is not working yet: ' + problem : ''));
+}
+
+// Deletes a message, ignoring one that is already gone.
+async function deleteMessage(channelId, messageId) {
+  try {
+    const channel = await client.channels.fetch(channelId);
+    await channel.messages.delete(messageId);
+  } catch (error) {
+    if (!gone.has(error.code)) throw error;
+  }
+}
+
+// Posts in TWITCH_CHANNEL_ID when a listed streamer goes live, redraws the post when the title or game changes
+// (and every 10 minutes, for a fresh preview), and deletes it a few minutes after the stream ends. Run every minute.
+let checkingLive = null;
+const liveFailures = new Set(); // streamers whose post keeps failing, so it is logged once, not every minute
+function checkLive() {
+  checkingLive ??= updateLive().finally(() => { checkingLive = null; });
+  return checkingLive;
+}
+async function updateLive() {
+  if (!twitch || !TWITCH_CHANNEL_ID) return;
+  const streamers = store.streamers();
+  if (!streamers.length) return;
+  const now = Date.now();
+  const actions = planLive(streamers, await twitch.streams(streamers.map(each => each.userId)), now);
+  if (!actions.length) return;
+  const channel = await client.channels.fetch(TWITCH_CHANNEL_ID);
+  const me = await channel.guild.members.fetchMe();
+  const can = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+  if (!channel.permissionsFor(me).has(can)) {
+    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + TWITCH_CHANNEL_ID + '>.');
+  }
+  for (const { type, streamer, stream } of actions) {
+    const keep = { messageId: streamer.messageId, streamId: streamer.streamId, shown: streamer.shown };
+    try {
+      if (type === 'post') {
+        if (streamer.messageId) await deleteMessage(channel.id, streamer.messageId); // from an earlier stream
+        const role = await findRole(channel.guild, TWITCH_ROLE).catch(() => null);
+        const message = liveMessage(streamer, stream);
+        const sent = await channel.send({
+          ...message,
+          content: (role ? '<@&' + role.id + '> ' : '') + message.content,
+          allowedMentions: { roles: role ? [role.id] : [] },
+        });
+        store.setLive(streamer.userId, { messageId: sent.id, streamId: stream.id, shown: shownKey(stream, now) });
+        console.log(streamer.name + ' went live: posted.');
+      } else if (type === 'edit') {
+        const { content, ...rest } = liveMessage(streamer, stream);
+        try {
+          await channel.messages.edit(streamer.messageId, rest); // the content, with any role ping, stays as sent
+          store.setLive(streamer.userId, { ...keep, shown: shownKey(stream, now) });
+        } catch (error) {
+          if (!gone.has(error.code)) throw error;
+          store.setLive(streamer.userId, { ...keep, messageId: null }); // deleted by hand: leave it gone
+        }
+      } else if (type === 'missing') {
+        store.setLive(streamer.userId, { ...keep, offlineSince: now });
+      } else if (type === 'back') {
+        store.setLive(streamer.userId, keep);
+      } else if (type === 'end') {
+        await deleteMessage(channel.id, streamer.messageId);
+        store.setLive(streamer.userId, { streamId: streamer.streamId });
+        console.log(streamer.name + ' went offline: post removed.');
+      }
+      liveFailures.delete(streamer.userId);
+    } catch (error) {
+      if (!liveFailures.has(streamer.userId)) console.error('Twitch post for ' + streamer.name + ' (' + type + ') failed:', error.message);
+      liveFailures.add(streamer.userId); // tried again next minute
+    }
+  }
+}
+
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 
 // Only members with the leader role (or Administrator) may use the bot.
@@ -510,7 +628,7 @@ client.on(Events.InteractionCreate, interaction => {
     label = 'Lineup button';
     run = () => lineupButton(interaction);
   } else if (interaction.isChatInputCommand()) {
-    const action = { availability: post, game, lineup }[interaction.commandName];
+    const action = { availability: post, game, lineup, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
@@ -534,15 +652,24 @@ client.once(Events.ClientReady, async ready => {
   try {
     // Replaces the server's whole command list, so commands from older versions disappear.
     await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON()],
+      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), twitchCommand.toJSON()],
     });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup.`);
+    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /twitch.`);
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
     };
     check();
     setInterval(check, 5 * 60000);
+    if (twitch && TWITCH_CHANNEL_ID) {
+      let failing = false; // log a run of failures once, not every minute
+      const live = () => checkLive().then(() => { failing = false; }, error => {
+        if (!failing) console.error('Twitch check failed:', error.message);
+        failing = true;
+      });
+      live();
+      setInterval(live, 60000);
+    }
   } catch (error) {
     console.error('Command registration failed:', error);
     client.destroy();

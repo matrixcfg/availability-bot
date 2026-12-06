@@ -1,6 +1,6 @@
 # Weekly Availability Bot
 
-Posts the clan's availability check: which hours, 7 PM to midnight, each member can play.
+Posts the clan's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games and posts when members go live on Twitch.
 
 The pictures below are mockups with made-up names. `python docs/mockups/render.py` redraws them (it needs Microsoft Edge and Pillow).
 
@@ -86,6 +86,22 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 
 Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
+## Twitch go-live posts
+
+When someone on the list goes live on Twitch, the bot posts it in `TWITCH_CHANNEL_ID`: their name, the stream title, the game, a preview and a **Watch stream** button. If the title or game changes, the post is redrawn. A few minutes after the stream ends, the post is deleted, so the channel shows only who is live now. The bot checks Twitch every minute.
+
+Leaders choose who is on the list:
+
+| Command | Does |
+| --- | --- |
+| `/twitch add channel:jflair_wo0` | Posts when that channel goes live (a name, `@name` or twitch.tv link all work) |
+| `/twitch remove channel:jflair_wo0` | Stops posting for them, and takes down their live post if there is one |
+| `/twitch list` | Shows the list, marking who is live |
+
+A stream that drops and comes back within 3 minutes keeps its post. A post deleted by hand stays gone until that streamer's next stream. Each post pings `TWITCH_ROLE` if it is set, and nobody otherwise.
+
+To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
+
 ## Setup
 
 1. Install Node.js 24 or later.
@@ -100,7 +116,7 @@ npm install
 npm start
 ```
 
-Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule.
+Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule and watches Twitch.
 
 ## Settings
 
@@ -109,8 +125,9 @@ Keep the process running: besides answering commands, it posts and clears the av
 - `CBL_FORUM_ID` and `PXL_FORUM_ID` are each league's schedule-lineups forum (right-click it, Copy Channel ID). A league without one is refused by `/game`.
 - `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel. The bot posts and clears the weeks there on its own, and `/game` reads that day's post there to list who can play. Leave one unset to skip both for that league. `/game` searches only the latest 100 messages in the channel, so in a busy channel an older day post can be missed.
 - `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping.
+- `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` are the Twitch application's ID and secret, `TWITCH_CHANNEL_ID` is the channel the go-live posts go in, and `TWITCH_ROLE` (optional, ID or exact name) is pinged in each one. Leave the first three unset to turn the posts off.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
-- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, and which availability weeks the bot posted. Default `data`.
+- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, which availability weeks the bot posted, and the Twitch list with each live post. Default `data`.
 - `LEADER_ROLE` is the role allowed to use the bot, by ID or exact name. Default `Leaders`. Anyone without it (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
 
 ## Docker
@@ -127,12 +144,13 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 
 ## Files
 
-- `bot.mjs` registers both commands, posts the availability messages and reactions, and creates the game events and posts.
+- `bot.mjs` registers the commands, posts the availability messages and reactions, and creates the game events and posts.
 - `week.mjs` reads dates and works out which weeks should be up, and when.
 - `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove.
+- `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
 - `game.mjs` reads `/game` times and builds the post titles.
 - `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
-- `store.mjs` keeps lineups and the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
+- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and the Twitch list in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs` and `store.mjs`.

@@ -42,3 +42,20 @@ test('posted availability weeks are kept per channel until dropped', () => {
   assert.equal(store.weeks('other').length, 1);
   store.close();
 });
+
+test('Twitch channels keep their live post until it is cleared, and re-adding one keeps it', () => {
+  const store = openStore(':memory:');
+  store.addStreamer({ userId: '9', login: 'matrixcfg', name: 'matrixcfg' });
+  store.addStreamer({ userId: '1', login: 'jflair_wo0', name: 'JFLAiR', avatar: 'a.png' });
+  store.setLive('1', { messageId: 'm', streamId: 's', shown: 'Ranked\nR6' });
+  store.addStreamer({ userId: '1', login: 'jflair_wo0', name: 'JFLAiR_', avatar: 'b.png' });
+  assert.deepEqual(store.streamers(), [
+    { userId: '1', login: 'jflair_wo0', name: 'JFLAiR_', avatar: 'b.png', messageId: 'm', streamId: 's', shown: 'Ranked\nR6', offlineSince: null },
+    { userId: '9', login: 'matrixcfg', name: 'matrixcfg', avatar: null, messageId: null, streamId: null, shown: null, offlineSince: null },
+  ]);
+  store.setLive('1', { streamId: 's' });
+  assert.equal(store.streamers()[0].messageId, null);
+  store.dropStreamer('1');
+  assert.deepEqual(store.streamers().map(each => each.login), ['matrixcfg']);
+  store.close();
+});

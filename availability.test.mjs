@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { memberWeekPosts, nudgeMessage, planWeeks } from './availability.mjs';
+import { nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -80,7 +80,7 @@ test('a nudge pings only the players who reacted on no day, and there is none wh
   assert.equal(nudgeMessage(['2'], new Set(['2']), 'week', 'NØX'), null);
 });
 
-test('a hand-posted week is found by its day posts with hour reactions, not by chat or closing lines', () => {
+test('a week is found by its day posts: the bot\'s by heading, members\' by date with hour reactions', () => {
   const monday = new Date('2026-12-07T00:00:00Z');
   const messages = [
     { id: 'a', mine: false, content: '# Monday 12/7', hasHours: true },
@@ -89,5 +89,5 @@ test('a hand-posted week is found by its day posts with hour reactions, not by c
     { id: 'd', mine: false, content: '# Monday 12/14', hasHours: true },
     { id: 'e', mine: true, content: '## Tuesday 12/8', hasHours: true },
   ];
-  assert.deepEqual(memberWeekPosts(messages, monday), ['a', 'b']);
+  assert.deepEqual(weekPosts(messages, monday, monday), ['a', 'b', 'e']);
 });

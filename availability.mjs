@@ -15,9 +15,11 @@ export const isClosing = content => content.includes(closingText);
 export const isMemberDayPost = (message, day) => !message.mine && message.hasHours && !isClosing(message.content)
   && mentionsDate(message.content, day);
 
-// The ids of members' posts for any day of the week starting on monday, among the given messages.
-export const memberWeekPosts = (messages, monday) =>
-  messages.filter(message => weekDays(monday).some(day => isMemberDayPost(message, day))).map(message => message.id);
+// The ids of the day posts for the week starting on monday among the given messages: the bot's ('## Monday 12/7',
+// even from before it kept a record of its weeks) and members'. reference: today, for reading a heading's year.
+export const weekPosts = (messages, monday, reference) => messages.filter(message => weekDays(monday).some(day =>
+  isMemberDayPost(message, day) || (message.mine && readHeading(message.content, reference)?.getTime() === day.getTime())))
+  .map(message => message.id);
 
 // The nudge under a week for the league's players who have not reacted on any of its days.
 // players: the member IDs with the league role; reacted: a Set of the member IDs who reacted on any day.

@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
-import { closingText, isClosing, memberWeekPosts, nudgeMessage, planWeeks } from './availability.mjs';
+import { closingText, isClosing, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
@@ -294,7 +294,7 @@ async function nudge(channel, role, keepFrom) {
       return slot !== null && slot < 6;
     }),
   }));
-  for (const id of memberWeekPosts(records, due.monday)) posts.set(id, recent.find(message => message.id === id));
+  for (const id of weekPosts(records, due.monday, today(POLL_TIMEZONE))) posts.set(id, recent.find(message => message.id === id));
   if (!posts.size) return null; // the week is not up
   // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
   if (Date.now() - Math.min(...[...posts.values()].map(message => message.createdTimestamp)) < 6 * 3600000) return null;

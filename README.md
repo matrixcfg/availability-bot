@@ -2,20 +2,13 @@
 
 Posts the clan's availability check: which hours, 7 PM to midnight, each member can play.
 
+The pictures below are mockups with made-up names. `python docs/mockups/render.py` redraws them (it needs Microsoft Edge and Pillow).
+
 ## How it works
 
 `/availability` posts one message per day, each with seven reactions (7, 8, 9, 10, 11, 12 and ❌ for can't make it), then a closing line:
 
-```
-Monday 11/30
-[7] [8] [9] [10] [11] [12] [❌]
-
-Tuesday 12/1
-[7] [8] [9] [10] [11] [12] [❌]
-...
-@Role
-Availability is up for the week so put reacts in!!
-```
+![Availability posts, one per day, with hour reactions](docs/images/availability.png)
 
 Members react on each day with every hour they can play. Discord shows the count on each reaction; hover over one (or long-press on mobile) to see who picked it. The bot stores nothing: the reactions are the record.
 
@@ -37,6 +30,12 @@ Dates can be written `12/14`, `12/14/2026`, `2026-12-14`, or as a weekday (`frid
 /game league:CBL opponent:5* date:12/12 time:10pm size:6v6
 /game league:PXL opponent:EP date:friday time:midnight size:5v5 note:Chall
 ```
+
+![Typing /game in Discord](docs/images/game-command.png)
+
+The lineup post it makes:
+
+![A lineup post with six spots, one open, and two subs](docs/images/lineup-post.png)
 
 It does four things:
 
@@ -60,6 +59,8 @@ The lineup post has two buttons anyone can use for themselves:
 - **Take open spot** puts you in the first open spot (moving you up if you were a sub). It only shows while a spot is open.
 - **Drop out** takes you out. Your spot goes to the first sub, or shows as *open* if there are none.
 
+![Someone takes the open spot, then a starter drops out and a sub moves up](docs/images/lineup-buttons.gif)
+
 Leaders can change anyone with `/lineup`, run inside the game's post:
 
 | Command | Does |
@@ -67,6 +68,8 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 | `/lineup add player:@X` | Puts X in the first open spot; a sub moves up |
 | `/lineup remove player:@X` | Takes X out; the first sub moves up, or the spot opens |
 | `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
+
+![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)
 
 Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
@@ -116,5 +119,6 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `game.mjs` reads `/game` times and builds the post titles.
 - `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
 - `store.mjs` keeps lineups and the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
+- `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
 `npm test` checks `week.mjs`, `game.mjs`, `lineup.mjs` and `store.mjs`.

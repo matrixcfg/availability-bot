@@ -112,10 +112,11 @@ async function post(interaction) {
 }
 
 // A role setting is an ID or a role name. Returns null when none is set.
+// Roles that belong to a bot are skipped when matching by name: in NØX the bot's own role is also called NØX.
 async function findRole(guild, setting) {
   if (!setting) return null;
   const roles = await guild.roles.fetch();
-  const role = roles.get(setting) ?? roles.find(each => each.name === setting);
+  const role = roles.get(setting) ?? roles.find(each => each.name === setting && !each.managed);
   if (!role) throw new Error('This server has no role matching ' + setting + '.');
   return role;
 }

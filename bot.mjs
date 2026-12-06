@@ -5,7 +5,7 @@ import {
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
-import { gameTitle, googleCalendarUrl, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameTitle, googleCalendarUrl, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { openStore } from './store.mjs';
 import { heading, rangeText, resolveDays } from './week.mjs';
 
@@ -135,7 +135,7 @@ async function findRole(guild, setting) {
   return role;
 }
 
-// Who reacted to the game's hour on that day's availability post, leaving out anyone who also reacted ❌,
+// Who reacted to the game's hour on that day's availability post (the bot's or a member's), leaving out anyone who also reacted ❌,
 // split at random into a lineup of the given size and subs.
 // Returns { players, line }: everyone listed, and the lines the lineup post shows (null when no channel is set).
 // Never throws, so /game goes ahead even when availability cannot be read.
@@ -146,25 +146,43 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
     return { players: [], line: 'Availability only covers 7pm to midnight, so nobody is listed for ' + timeLabel(minutes) + '.' };
   }
   try {
+    // The configured SLOT_EMOJIS are known for certain; any other reaction is read from the emoji itself (emojiSlot).
+    const plain = text => (text ?? '').replace(/️/g, '');
+    const configured = new Map((await reactions(guild).catch(() => []))
+      .map((emoji, slot) => [typeof emoji === 'string' ? plain(emoji) : emoji.id, slot]));
+    const slotOf = emoji => configured.get(emoji.id ?? plain(emoji.name)) ?? emojiSlot(emoji);
+
+    // The day's post can be the bot's or anyone's: the newest message that names the date as M/D
+    // and has at least one hour reaction.
     const channel = await guild.channels.fetch(channelId);
-    const messages = await channel.messages.fetch({ limit: 100 }); // newest first, so a re-posted day wins
-    const day = messages.find(message => message.author.id === client.user.id && message.content === '## ' + heading(date));
-    if (!day) return { players: [], line: 'No availability post for ' + heading(date) + ' in <#' + channelId + '>, so nobody is listed.' };
-    const emojis = await reactions(guild);
-    // The bot added every reaction itself, so a missing one means the emoji setting no longer matches the post.
-    // Standard emojis are compared without U+FE0F, which Discord may or may not keep in a reaction's name.
-    const plain = text => text.replace(/️/g, '');
-    const who = async emoji => {
-      const reaction = typeof emoji === 'string'
-        ? day.reactions.cache.find(each => !each.emoji.id && plain(each.emoji.name) === plain(emoji))
-        : day.reactions.cache.get(emoji.id);
-      if (!reaction) throw new Error('it has no ' + emoji + ' reaction');
-      const users = await reaction.users.fetch();
-      // Never a bot: this one adds every reaction itself, and other bots are not players either.
-      return users.filter(user => !user.bot && user.id !== client.user.id).map(user => user.id);
+    const messages = [...(await channel.messages.fetch({ limit: 100 })).values()]
+      .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    const day = messages.find(message => mentionsDate(message.content, date)
+      && message.reactions.cache.some(reaction => slotOf(reaction.emoji) !== null && slotOf(reaction.emoji) < 6));
+    if (!day) {
+      // Without the Message Content intent, Discord hides the text of other people's messages from the bot.
+      const hidden = messages.some(message => !message.author.bot && !message.content && !message.embeds.length
+        && !message.attachments.size && !message.stickers.size);
+      return {
+        players: [],
+        line: 'No availability post for ' + heading(date) + ' in <#' + channelId + '>, so nobody is listed.'
+          + (hidden ? ' (The bot cannot read members\' posts: turn on Message Content Intent for it.)' : ''),
+      };
+    }
+    // Everyone who reacted with any emoji for the slot. Never a bot: the bot seeds its own posts' reactions.
+    const who = async slot => {
+      const ids = new Set();
+      for (const reaction of day.reactions.cache.values()) {
+        if (slotOf(reaction.emoji) !== slot) continue;
+        const users = await reaction.users.fetch();
+        for (const user of users.values()) if (!user.bot && user.id !== client.user.id) ids.add(user.id);
+      }
+      return ids;
     };
-    const out = new Set(await who(emojis[6]));
-    const players = (await who(emojis[index])).filter(id => !out.has(id));
+    const out = await who(6);
+    const players = [...await who(index)].filter(id => !out.has(id));
+    const shown = day.reactions.cache.find(reaction => slotOf(reaction.emoji) === index)?.emoji.toString()
+      ?? timeLabel(Math.floor(minutes / 60) * 60);
     const { lineup, subs } = pickLineup(players, teamSizes[size], randomInt);
     const mentions = ids => ids.map(id => '<@' + id + '>').join(' ');
     const short = teamSizes[size] - lineup.length;
@@ -173,7 +191,7 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
       line: [
         '**Lineup (' + size + ')**: ' + (lineup.length ? mentions(lineup) : 'nobody') + (short ? ' (' + short + ' short)' : ''),
         subs.length ? '**Subs**: ' + mentions(subs) : null,
-        '-# Picked at random from ' + emojis[index] + ' on ' + day.url + ' when this was posted.',
+        '-# Picked at random from ' + shown + ' on ' + day.url + ' when this was posted.',
       ].filter(Boolean).join('\n'),
     };
   } catch (error) {

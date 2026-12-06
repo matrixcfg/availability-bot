@@ -54,6 +54,35 @@ export function pickLineup(players, size, random) {
   return { lineup: shuffled.slice(0, size), subs: shuffled.slice(size) };
 }
 
+// Which slot a reaction on an availability post stands for, so posts made by people work as well as the bot's own:
+// 0 to 5 for the 7 to 12 o'clock hours, 6 for "can't make it", null for anything else.
+// Understands number keycaps (7️⃣ 🔟), clock faces (🕖 to 🕛), ❌ ✖️ 🚫 ⛔, and server emojis whose name holds
+// the hour as digits or a word (keycap_11, 7_, 10, seven).
+export function emojiSlot({ id, name }) {
+  const plain = (name ?? '').replace(/️/g, '');
+  if (!id) {
+    if (['❌', '✖', '🚫', '⛔'].includes(plain)) return 6;
+    if (plain === '🔟') return 3;
+    const keycap = /^(\d)⃣$/.exec(plain);
+    if (keycap) return hourSlot(Number(keycap[1]));
+    const clock = plain.codePointAt(0) - 0x1F550; // 🕐 is 1 o'clock through 🕛 at 12
+    return plain.length === 2 && clock >= 0 && clock < 12 ? hourSlot(clock + 1) : null;
+  }
+  const digits = /(?:^|\D)(\d{1,2})(?!\d)/.exec(plain);
+  if (digits) return hourSlot(Number(digits[1]));
+  const words = ['seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  const word = words.findIndex(each => new RegExp('(^|[^a-z])' + each + '([^a-z]|$)', 'i').test(plain));
+  return word >= 0 ? word : null;
+}
+const hourSlot = hour => (hour >= 7 && hour <= 12 ? hour - 7 : null);
+
+// Whether a message's text names the given date as M/D, e.g. 'Monday 12/7' or '**12/07**'.
+export function mentionsDate(text, date) {
+  const month = date.getUTCMonth() + 1;
+  const day = date.getUTCDate();
+  return new RegExp('(^|[^\\d/])0?' + month + '/0?' + day + '(?![\\d])').test(text);
+}
+
 // '9pm', '9:30pm', 'midnight', '12:30am'
 export function timeLabel(minutes) {
   if (minutes === 24 * 60) return 'midnight';

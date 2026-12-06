@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomInt } from 'node:crypto';
-import { gameTitle, googleCalendarUrl, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameTitle, googleCalendarUrl, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -55,6 +55,29 @@ test('the Google Calendar link carries the game in UTC', () => {
   assert.equal(url.searchParams.get('text'), 'CBL: NØX vs 5*');
   assert.equal(url.searchParams.get('dates'), '20261206T030000Z/20261206T050000Z');
   assert.equal(url.searchParams.get('details'), 'Lineup: https://discord.com/channels/1/2');
+});
+
+test('reactions are read as hours whoever made the post', () => {
+  const slot = (name, id = null) => emojiSlot({ id, name });
+  // The bot's defaults
+  assert.deepEqual(['7️⃣', '8️⃣', '9️⃣', '🔟', '❌'].map(name => slot(name)), [0, 1, 2, 3, 6]);
+  assert.deepEqual([slot('keycap_11', '1'), slot('keycap_12', '2')], [4, 5]);
+  // Canna's server emojis
+  assert.deepEqual(['7_', '8_', '9_', '10', '11', '12'].map(name => slot(name, '3')), [0, 1, 2, 3, 4, 5]);
+  // Other ways people write the hours
+  assert.deepEqual(['🕖', '🕛', '✖️', '🚫'].map(name => slot(name)), [0, 5, 6, 6]);
+  assert.deepEqual([slot('seven', '4'), slot('Twelve', '4'), slot('num9', '4')], [0, 5, 2]);
+  // Not an hour
+  assert.deepEqual([slot('👍'), slot('1️⃣'), slot('🕐'), slot('FlorkHearts', '5'), slot('6', '5'), slot('100', '5')],
+    [null, null, null, null, null, null]);
+});
+
+test('a post is matched to a day by its M/D date', () => {
+  const day = new Date('2026-12-07T00:00:00Z');
+  for (const text of ['Monday 12/7', '## Monday 12/7', '**12/07**', 'Mon 12/7 - who can play?', '12/7/2026']) {
+    assert.ok(mentionsDate(text, day), text);
+  }
+  for (const text of ['Monday 12/17', 'Monday 2/7', '112/7', '1/12/7', 'Avail is up']) assert.ok(!mentionsDate(text, day), text);
 });
 
 test('labels round-trip', () => {

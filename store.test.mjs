@@ -16,3 +16,16 @@ test('posts come due at their time, can be retried later, and go once done', () 
   assert.deepEqual(store.due(8000), []);
   store.close();
 });
+
+test('lineups are saved per post and can be replaced or dropped', () => {
+  const store = openStore(':memory:');
+  assert.equal(store.lineup('t'), null);
+  store.saveLineup('t', { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom' });
+  assert.deepEqual(store.lineup('t'), { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom', quiet: false });
+  store.saveLineup('t', { spots: ['a', 'b'], subs: [], head: 'top', foot: 'bottom', quiet: true });
+  assert.deepEqual(store.lineup('t').spots, ['a', 'b']);
+  assert.equal(store.lineup('t').quiet, true);
+  store.dropLineup('t');
+  assert.equal(store.lineup('t'), null);
+  store.close();
+});

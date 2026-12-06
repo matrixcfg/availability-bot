@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+
+test('a new lineup fills spots in order and puts the rest on the subs', () => {
+  assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
+  assert.deepEqual(newLineup(5, ['a', 'b', 'c', 'd', 'e', 'f', 'g']), { spots: ['a', 'b', 'c', 'd', 'e'], subs: ['f', 'g'] });
+  assert.equal(openSpots(newLineup(6, ['a'])), 5);
+});
+
+test('the lineup is shown one starter per line with the subs together', () => {
+  assert.equal(renderLineup({ spots: ['a', null], subs: ['s', 't'] }), '1️⃣ <@a>\n2️⃣ *open*\n\n🔄 <@s> <@t>');
+  assert.equal(renderLineup({ spots: ['a'], subs: [] }), '1️⃣ <@a>');
+});
+
+test('adding fills the first open spot and moves a sub up', () => {
+  const start = { spots: ['a', null, null], subs: ['s'] };
+  assert.deepEqual(addPlayer(start, 'x'), { lineup: { spots: ['a', 'x', null], subs: ['s'] }, note: '<@x> is in for spot 2.', ping: ['x'] });
+  assert.deepEqual(addPlayer(start, 's').lineup, { spots: ['a', 's', null], subs: [] });
+  assert.throws(() => addPlayer(start, 'a'), /already in the lineup/);
+  assert.throws(() => addPlayer({ spots: ['a'], subs: [] }, 'x'), /no open spot/);
+});
+
+test('removing a starter gives the spot to the first sub, or leaves it open', () => {
+  assert.deepEqual(removePlayer({ spots: ['a', 'b'], subs: ['s', 't'] }, 'a'),
+    { lineup: { spots: ['s', 'b'], subs: ['t'] }, note: '<@a> is out. <@s> moves up to spot 1.', ping: ['s'] });
+  assert.deepEqual(removePlayer({ spots: ['a', 'b'], subs: [] }, 'b'),
+    { lineup: { spots: ['a', null], subs: [] }, note: '<@b> is out. Spot 2 is open.', ping: [] });
+  assert.deepEqual(removePlayer({ spots: ['a'], subs: ['s', 't'] }, 't').lineup, { spots: ['a'], subs: ['s'] });
+  assert.throws(() => removePlayer({ spots: ['a'], subs: [] }, 'x'), /not in the lineup or the subs/);
+});
+
+test('swapping keeps the spot, and a sub trades places with the starter', () => {
+  assert.deepEqual(swapPlayers({ spots: ['a', 'b'], subs: ['s'] }, 'b', 'x'),
+    { lineup: { spots: ['a', 'x'], subs: ['s'] }, note: '<@x> is in for <@b> at spot 2.', ping: ['x'] });
+  assert.deepEqual(swapPlayers({ spots: ['a', 'b'], subs: ['s', 't'] }, 'a', 't').lineup, { spots: ['t', 'b'], subs: ['s', 'a'] });
+  assert.throws(() => swapPlayers({ spots: ['a'], subs: [] }, 'x', 'y'), /not in the lineup/);
+  assert.throws(() => swapPlayers({ spots: ['a', 'b'], subs: [] }, 'a', 'b'), /already in the lineup/);
+});

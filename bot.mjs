@@ -1,7 +1,9 @@
 import {
-  ChannelType, Client, Events, GatewayIntentBits, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel,
-  MessageFlags, PermissionFlagsBits, Routes, SlashCommandBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
+  GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
+  SlashCommandBuilder,
 } from 'discord.js';
+import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -86,7 +88,21 @@ const gameCommand = new SlashCommandBuilder()
   .addStringOption(option => option.setName('size').setDescription('Team size: how many available players go in the lineup')
     .setRequired(true).addChoices(...Object.keys(teamSizes).map(size => ({ name: size, value: size }))))
   .addStringOption(option => option.setName('note').setDescription('Shown in brackets after the opponent, e.g. Chall')
-    .setMaxLength(20));
+    .setMaxLength(20))
+  .addBooleanOption(option => option.setName('test')
+    .setDescription('Post it marked [TEST] without notifying anyone: no role or player pings'));
+
+const lineupCommand = new SlashCommandBuilder()
+  .setName('lineup')
+  .setDescription('Change the lineup of the game post you run this in')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('add').setDescription('Put someone in the first open spot (a sub moves up)')
+    .addUserOption(option => option.setName('player').setDescription('Who to add').setRequired(true)))
+  .addSubcommand(sub => sub.setName('remove').setDescription('Take someone out; the first sub moves up, or the spot opens')
+    .addUserOption(option => option.setName('player').setDescription('Who to take out').setRequired(true)))
+  .addSubcommand(sub => sub.setName('swap').setDescription('Replace a starter with someone else in the same spot')
+    .addUserOption(option => option.setName('out').setDescription('The starter coming out').setRequired(true))
+    .addUserOption(option => option.setName('in').setDescription('Who goes in').setRequired(true)));
 
 const needed = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
@@ -136,15 +152,14 @@ async function findRole(guild, setting) {
 }
 
 // Who reacted to the game's hour on that day's availability post (the bot's or a member's), leaving out anyone who also reacted ❌,
-// split at random into a lineup of the given size and subs.
-// Returns { players, line }: everyone listed, and the lines the lineup post shows (null when no channel is set).
-// Never throws, so /game goes ahead even when availability cannot be read.
+// in random order: the first ones fill the lineup and the rest are subs.
+// Returns { picked, source }: those member IDs, and a short note on where they came from (or why there are none;
+// null when no availability channel is set). Never throws, so /game goes ahead even when availability cannot be read.
 async function availablePlayers(guild, channelId, date, minutes, size) {
-  if (!channelId) return { players: [], line: null };
+  const none = source => ({ picked: [], source });
+  if (!channelId) return none(null);
   const index = slotIndex(minutes);
-  if (index === null) {
-    return { players: [], line: 'Availability only covers 7pm to midnight, so nobody is listed for ' + timeLabel(minutes) + '.' };
-  }
+  if (index === null) return none('Availability covers 7pm to midnight, so nobody was picked for ' + timeLabel(minutes));
   try {
     // The configured SLOT_EMOJIS are known for certain; any other reaction is read from the emoji itself (emojiSlot).
     const plain = text => (text ?? '').replace(/️/g, '');
@@ -163,11 +178,8 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
       // Without the Message Content intent, Discord hides the text of other people's messages from the bot.
       const hidden = messages.some(message => !message.author.bot && !message.content && !message.embeds.length
         && !message.attachments.size && !message.stickers.size);
-      return {
-        players: [],
-        line: 'No availability post for ' + heading(date) + ' in <#' + channelId + '>, so nobody is listed.'
-          + (hidden ? ' (The bot cannot read members\' posts: turn on Message Content Intent for it.)' : ''),
-      };
+      return none('No availability post for ' + heading(date) + ' in <#' + channelId + '>'
+        + (hidden ? ' (the bot cannot read members\' posts: turn on Message Content Intent)' : ''));
     }
     // Everyone who reacted with any emoji for the slot. Never a bot: the bot seeds its own posts' reactions.
     const who = async slot => {
@@ -181,22 +193,16 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
     };
     const out = await who(6);
     const players = [...await who(index)].filter(id => !out.has(id));
-    const shown = day.reactions.cache.find(reaction => slotOf(reaction.emoji) === index)?.emoji.toString()
-      ?? timeLabel(Math.floor(minutes / 60) * 60);
     const { lineup, subs } = pickLineup(players, teamSizes[size], randomInt);
-    const mentions = ids => ids.map(id => '<@' + id + '>').join(' ');
-    const short = teamSizes[size] - lineup.length;
     return {
-      players,
-      line: [
-        '**Lineup (' + size + ')**: ' + (lineup.length ? mentions(lineup) : 'nobody') + (short ? ' (' + short + ' short)' : ''),
-        subs.length ? '**Subs**: ' + mentions(subs) : null,
-        '-# Picked at random from ' + shown + ' on ' + day.url + ' when this was posted.',
-      ].filter(Boolean).join('\n'),
+      picked: [...lineup, ...subs],
+      // The hour as text: a member's post may use emojis from another server, which the bot cannot show.
+      source: size + ' · picked at random from ' + timeLabel(Math.floor(minutes / 60) * 60) + ' reacts on ['
+        + heading(date) + '](<' + day.url + '>)',
     };
   } catch (error) {
     console.error('Could not read availability:', error.message);
-    return { players: [], line: 'Could not read the availability post: ' + error.message };
+    return none('Could not read availability: ' + error.message);
   }
 }
 
@@ -231,13 +237,17 @@ async function game(interaction) {
   }
   const role = await findRole(guild, roleSetting);
   const size = interaction.options.getString('size', true);
-  const { players, line } = await availablePlayers(guild, availability, when.date, when.minutes, size);
+  const quiet = interaction.options.getBoolean('test') ?? false;
+  const { picked, source } = await availablePlayers(guild, availability, when.date, when.minutes, size);
+  const lineup = newLineup(teamSizes[size], picked);
 
+  const tag = quiet ? '[TEST] ' : '';
   const matchup = TEAM_NAME + ' vs ' + opponent + (note ? ' (' + note + ')' : '');
-  const title = gameTitle({ team: TEAM_NAME, opponent, note, ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) });
+  const title = (tag + gameTitle({ team: TEAM_NAME, opponent, note, ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) }))
+    .slice(0, 100);
   const unix = Math.floor(when.start.getTime() / 1000);
   const event = await guild.scheduledEvents.create({
-    name: (league + ': ' + matchup).slice(0, 100),
+    name: (tag + league + ': ' + matchup).slice(0, 100),
     scheduledStartTime: when.start,
     scheduledEndTime: new Date(when.start.getTime() + gameLength),
     privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
@@ -252,19 +262,24 @@ async function game(interaction) {
     details: league + ' game: ' + matchup + '. Lineup in #' + forum.name + ' on Discord. Event: ' + event.url,
     location: league + ' · ' + matchup,
   });
+  // The post's title already names the matchup, so the message keeps to the time, the players and the links.
+  // Links are wrapped in <> so Discord adds no preview cards under the post.
+  const saved = {
+    ...lineup,
+    quiet,
+    head: (quiet ? '**[TEST]** No one is notified about this post.\n' : '')
+      + '**Lineups!!** ' + (role ? '<@&' + role.id + '>' : '') + '\n**' + league + '** · <t:' + unix + ':F> (<t:' + unix + ':R>)',
+    foot: '-# ' + [source, '📅 [Google Calendar](<' + calendar + '>)', '[Discord event](<' + event.url + '>)']
+      .filter(Boolean).join(' · '),
+  };
   let post;
   try {
     post = await forum.threads.create({
       name: title,
       message: {
-        content: [
-          (role ? '<@&' + role.id + '> ' : '') + 'Lineups!!',
-          '**' + league + '** · ' + matchup,
-          '<t:' + unix + ':F> (<t:' + unix + ':R>)',
-          line,
-          '📅 [Add to Google Calendar](<' + calendar + '>) · Tap **Interested** on the [event](' + event.url + ') for a Discord reminder',
-        ].filter(Boolean).join('\n'),
-        allowedMentions: { parse: [], roles: role ? [role.id] : [], users: players },
+        ...lineupMessage(saved),
+        // A test shows the same mentions but notifies nobody.
+        allowedMentions: quiet ? { parse: [] } : { parse: [], roles: role ? [role.id] : [], users: picked },
       },
     });
   } catch (error) {
@@ -274,9 +289,66 @@ async function game(interaction) {
   await event.edit({ description: league + ' game: ' + matchup + '.\nLineups: ' + post.url })
     .catch(error => console.error('Post created, event description not updated:', error.message));
   store.add(post.id, when.start.getTime() + unfollowAfter);
+  store.saveLineup(post.id, saved);
   const warning = forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
     : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.';
   return interaction.editReply('Scheduled: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
+}
+
+// The lineup post's message: the saved top and bottom around the current lineup, with the buttons under it.
+// Take open spot only shows while a spot is open; Drop out is always there.
+function lineupMessage(saved) {
+  const buttons = [
+    openSpots(saved) ? new ButtonBuilder().setCustomId('lineup:take').setLabel('Take open spot').setStyle(ButtonStyle.Success) : null,
+    new ButtonBuilder().setCustomId('lineup:drop').setLabel('Drop out').setStyle(ButtonStyle.Secondary),
+  ].filter(Boolean);
+  return {
+    content: [saved.head, '', renderLineup(saved), '', saved.foot].join('\n'),
+    components: [new ActionRowBuilder().addComponents(buttons)],
+  };
+}
+
+// Applies a lineup change to a post: saves it, redraws the post, and says what changed in the thread.
+// change(lineup) returns { lineup, note, ping } or throws an Error with a message for the member.
+async function changeLineup(interaction, change) {
+  const thread = interaction.channel;
+  const saved = thread?.isThread() ? store.lineup(thread.id) : null;
+  if (!saved) {
+    return interaction.reply({ content: 'This only works in a lineup post made by /game.', flags: MessageFlags.Ephemeral });
+  }
+  let result;
+  try {
+    result = change(saved);
+  } catch (error) {
+    return interaction.reply({ content: error.message, flags: MessageFlags.Ephemeral });
+  }
+  const updated = { ...saved, ...result.lineup };
+  store.saveLineup(thread.id, updated); // saved before any await, so two quick taps cannot both take the same spot
+  const starter = await thread.messages.fetch(thread.id);
+  await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
+  return interaction.reply({
+    content: result.note,
+    allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping },
+  });
+}
+
+// The buttons under a lineup post. Anyone can use them for themselves.
+function lineupButton(interaction) {
+  const id = interaction.user.id;
+  if (interaction.customId === 'lineup:take') return changeLineup(interaction, lineup => addPlayer(lineup, id));
+  if (interaction.customId === 'lineup:drop') return changeLineup(interaction, lineup => removePlayer(lineup, id));
+}
+
+// /lineup add, remove and swap: a leader changing the lineup of the post they run it in.
+function lineup(interaction) {
+  const player = name => interaction.options.getUser(name, true);
+  const sub = interaction.options.getSubcommand();
+  for (const name of sub === 'swap' ? ['out', 'in'] : ['player']) {
+    if (player(name).bot) return interaction.reply({ content: 'Bots cannot be in a lineup.', flags: MessageFlags.Ephemeral });
+  }
+  if (sub === 'add') return changeLineup(interaction, saved => addPlayer(saved, player('player').id));
+  if (sub === 'remove') return changeLineup(interaction, saved => removePlayer(saved, player('player').id));
+  return changeLineup(interaction, saved => swapPlayers(saved, player('out').id, player('in').id));
 }
 
 // Removes everyone but the bot from a lineup post, so finished games drop out of members' thread lists.
@@ -305,9 +377,11 @@ async function sweep() {
         const count = await clearFollowers(thread);
         console.log('Cleared ' + count + ' followers from "' + thread.name + '".');
         store.done(threadId);
+        store.dropLineup(threadId); // the game is over: its buttons and /lineup stop working
       } catch (error) {
         if (gone.has(error.code)) {
           store.done(threadId);
+          store.dropLineup(threadId);
         } else if (tries >= 4) {
           console.error('Giving up on clearing followers from ' + threadId + ':', error.message);
           store.done(threadId);
@@ -333,17 +407,28 @@ async function isLeader(interaction) {
 }
 
 client.on(Events.InteractionCreate, interaction => {
-  if (interaction.guildId !== DISCORD_GUILD_ID || !interaction.isChatInputCommand()) return;
-  const action = { availability: post, game }[interaction.commandName];
-  if (!action) return;
-  const run = async () => {
-    if (!await isLeader(interaction)) {
-      return interaction.reply({ content: 'Only ' + LEADER_ROLE + ' can use this.', flags: MessageFlags.Ephemeral });
-    }
-    return action(interaction);
-  };
+  if (interaction.guildId !== DISCORD_GUILD_ID) return;
+  let run;
+  let label;
+  if (interaction.isButton() && interaction.customId.startsWith('lineup:')) {
+    // Anyone can take an open spot or drop out themselves; changing others is /lineup, for leaders.
+    label = 'Lineup button';
+    run = () => lineupButton(interaction);
+  } else if (interaction.isChatInputCommand()) {
+    const action = { availability: post, game, lineup }[interaction.commandName];
+    if (!action) return;
+    label = '/' + interaction.commandName;
+    run = async () => {
+      if (!await isLeader(interaction)) {
+        return interaction.reply({ content: 'Only ' + LEADER_ROLE + ' can use this.', flags: MessageFlags.Ephemeral });
+      }
+      return action(interaction);
+    };
+  } else {
+    return;
+  }
   run().catch(error => {
-    console.error('/' + interaction.commandName + ' failed:', error);
+    console.error(label + ' failed:', error);
     const content = 'That did not finish: ' + error.message;
     (interaction.deferred ? interaction.editReply(content) : interaction.reply({ content, flags: MessageFlags.Ephemeral }))
       .catch(replyError => console.error('Could not report the failure:', replyError.message));
@@ -354,9 +439,9 @@ client.once(Events.ClientReady, async ready => {
   try {
     // Replaces the server's whole command list, so commands from older versions disappear.
     await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON()],
+      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON()],
     });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game.`);
+    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup.`);
     const check = () => sweep().catch(error => console.error('Follower check failed:', error));
     check();
     setInterval(check, 5 * 60000);

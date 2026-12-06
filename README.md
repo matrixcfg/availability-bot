@@ -44,12 +44,31 @@ It does four things:
 2. **Opens the lineup post** in that league's schedule-lineups forum, titled like `NØX vs 5* 12/12 @ 10pm ET`, pinging the league's role, with the start time (shown in each reader's time zone), a link to the event, and an **Add to Google Calendar** link. That link opens Google Calendar (app or browser, on any phone) with the game's name and time filled in, ready to save.
 3. **Picks the lineup from availability.** It finds that day's availability post in the league's availability channel, whether the bot posted it or a member did, and takes everyone who reacted to the game's hour (10 for a 10pm game, 12 for midnight; a 9:30 game uses 9), leaving out anyone who also reacted ❌. `size` sets how many go in the lineup: 5 for `5v5`, 6 for `5v5+` and `6v6`. They are picked at random, and everyone else who reacted is listed as a sub; with 10 available for a 6v6, that is 6 in the lineup and 4 subs. If too few reacted, the post says how many short it is.
 
-   A post counts as that day's when its text has the date as M/D (`Monday 12/7`, `12/07`) and it has hour reactions; the newest one wins. Each reaction's hour is read from the emoji: 7️⃣ to 🔟, clock faces 🕖 to 🕛, ❌ ✖️ 🚫 ⛔ for can't make it, and server emojis whose name holds the hour (`keycap_11`, `7_`, `10`, `seven`). So a post using the server's `7_` … `12` emojis works the same as the bot's own. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
+   A post counts as that day's when its text has the date as M/D (`Monday 12/7`, `12/07`) and it has hour reactions; the newest one wins. Each reaction's hour is read from the emoji: 7️⃣ to 🔟, clock faces 🕖 to 🕛, ❌ ✖️ 🚫 ⛔ for can't make it, and server emojis whose name holds the hour (`keycap_11`, `7_`, `10`, `seven`). So a post using the server's `7_` … `12` emojis works the same as the bot's own. The post lists the lineup one player per line, numbered 1️⃣ to 6️⃣ with unfilled spots shown as *open*, then the subs together on one line after 🔄, the way leaders post lineups by hand. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
 4. **Clears the post's followers 4 hours after the start.** Pinging a role in a post makes everyone in it follow the post; once the game is over the bot removes them all, so old games drop out of everyone's thread list. Anyone can still open the post, and posting in it follows it again.
 
 Times are Eastern. Midnight and times up to 5:59 AM count as the end of the given date's evening, so `date:12/4 time:midnight` is the midnight after Friday 12/4, and the title still says 12/4. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00` or `midnight`.
 
 To cancel or move a game, edit or delete the event and the post in Discord. The bot only remembers when to clear each post's followers; a deleted post is skipped, and a moved game is still cleared 4 hours after the time first given.
+
+Add `test:True` to try `/game` in the live server without bothering anyone: the post and event are marked `[TEST]`, and the role and player mentions show but notify nobody. Changes to a test post's lineup stay silent too.
+
+## Changing a lineup
+
+The lineup post has two buttons anyone can use for themselves:
+
+- **Take open spot** puts you in the first open spot (moving you up if you were a sub). It only shows while a spot is open.
+- **Drop out** takes you out. Your spot goes to the first sub, or shows as *open* if there are none.
+
+Leaders can change anyone with `/lineup`, run inside the game's post:
+
+| Command | Does |
+| --- | --- |
+| `/lineup add player:@X` | Puts X in the first open spot; a sub moves up |
+| `/lineup remove player:@X` | Takes X out; the first sub moves up, or the spot opens |
+| `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
+
+Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
 ## Setup
 
@@ -95,6 +114,7 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `bot.mjs` registers both commands, posts the availability messages and reactions, and creates the game events and posts.
 - `week.mjs` reads dates and works out which days `/availability` posts.
 - `game.mjs` reads `/game` times and builds the post titles.
-- `store.mjs` keeps the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
+- `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
+- `store.mjs` keeps lineups and the list of posts to clear in SQLite (Node's built-in `node:sqlite`).
 
-`npm test` checks `week.mjs`, `game.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `game.mjs`, `lineup.mjs` and `store.mjs`.

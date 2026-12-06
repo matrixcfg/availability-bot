@@ -159,7 +159,8 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
         : day.reactions.cache.get(emoji.id);
       if (!reaction) throw new Error('it has no ' + emoji + ' reaction');
       const users = await reaction.users.fetch();
-      return [...users.keys()].filter(id => id !== client.user.id);
+      // Never a bot: this one adds every reaction itself, and other bots are not players either.
+      return users.filter(user => !user.bot && user.id !== client.user.id).map(user => user.id);
     };
     const out = new Set(await who(emojis[6]));
     const players = (await who(emojis[index])).filter(id => !out.has(id));

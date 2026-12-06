@@ -300,9 +300,12 @@ async function game(interaction) {
     quiet,
     head: (quiet ? '**[TEST]** No one is notified about this post.\n' : '')
       + '**Lineups!!** ' + (role ? '<@&' + role.id + '>' : '') + '\n**' + league + '** · <t:' + unix + ':F> (<t:' + unix + ':R>)',
-    foot: '-# ' + [source, '📅 ' + (canAttach ? 'Phone: open the file below. Computer: ' : '') + '[Google Calendar](<' + calendar + '>)',
-      '[Discord event](<' + event.url + '>)']
-      .filter(Boolean).join(' · '),
+    // Small print on two lines: where the lineup came from, then the calendar links.
+    foot: [
+      source,
+      '📅 ' + (canAttach ? 'Phone: open the file below · Computer: ' : '') + '[Google Calendar](<' + calendar + '>)'
+        + ' · [Discord event](<' + event.url + '>)',
+    ].filter(Boolean).map(line => '-# ' + line).join('\n'),
   };
   let post;
   try {

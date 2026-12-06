@@ -12,6 +12,7 @@ import { heading, rangeText, resolveDays } from './week.mjs';
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
+  LEADER_ROLE = 'Leaders',
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
@@ -305,11 +306,25 @@ async function sweep() {
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 
+// Only members with the leader role (or Administrator) may use the bot.
+async function isLeader(interaction) {
+  if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
+  const role = await findRole(interaction.guild, LEADER_ROLE);
+  const roles = interaction.member?.roles;
+  return Array.isArray(roles) ? roles.includes(role.id) : Boolean(roles?.cache.has(role.id));
+}
+
 client.on(Events.InteractionCreate, interaction => {
   if (interaction.guildId !== DISCORD_GUILD_ID || !interaction.isChatInputCommand()) return;
   const action = { availability: post, game }[interaction.commandName];
   if (!action) return;
-  action(interaction).catch(error => {
+  const run = async () => {
+    if (!await isLeader(interaction)) {
+      return interaction.reply({ content: 'Only ' + LEADER_ROLE + ' can use this.', flags: MessageFlags.Ephemeral });
+    }
+    return action(interaction);
+  };
+  run().catch(error => {
     console.error('/' + interaction.commandName + ' failed:', error);
     const content = 'That did not finish: ' + error.message;
     (interaction.deferred ? interaction.editReply(content) : interaction.reply({ content, flags: MessageFlags.Ephemeral }))

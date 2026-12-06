@@ -74,7 +74,7 @@ Keep the process running; it only needs to be online when someone runs the comma
 - `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts, by ID or exact name. Leave one unset for no ping.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
 - `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file listing which posts still need clearing. Default `data`.
-- Both commands are limited to members with Manage Messages by default; change that under Server Settings → Integrations.
+- `LEADER_ROLE` is the role allowed to use the bot, by ID or exact name. Default `Leaders`. Anyone without it (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
 
 ## Docker
 

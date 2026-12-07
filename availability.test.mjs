@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
+import { nudgeDirectMessage, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -96,4 +96,10 @@ test('a nudge already up only loses names as players react, never gains them', (
   const redrawn = nudgeMessage(['1', '2', '3', '4'], new Set(['1']), 'week', 'NØX', ['1', '3']);
   assert.deepEqual(redrawn.missing, ['3']); // 4 joined the role later and was never pinged
   assert.equal(nudgeMessage(['1', '3'], new Set(['1', '3']), 'week', 'NØX', ['1', '3']), null);
+});
+
+test('a nudged player is also messaged directly, with a link to the week', () => {
+  assert.equal(nudgeDirectMessage('Monday 12/7 to Sunday 12/13', 'NØX', 'https://discord.com/channels/1/2/3'),
+    "Hey! You haven't reacted to **NØX** availability for **Monday 12/7 to Sunday 12/13** yet. "
+    + "React ❌ on the days you can't play: https://discord.com/channels/1/2/3");
 });

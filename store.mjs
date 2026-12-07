@@ -34,6 +34,17 @@ export function openStore(file) {
     message_id TEXT,               -- null when nobody needed a nudge
     PRIMARY KEY (channel_id, monday, kind)
   )`);
+  // The players each nudge also messaged directly, so a restart never messages anyone twice.
+  db.exec(`CREATE TABLE IF NOT EXISTS availability_nudge_dm (
+    channel_id TEXT NOT NULL,
+    monday TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (channel_id, monday, kind, user_id)
+  )`);
+  const getDms = db.prepare('SELECT user_id AS userId FROM availability_nudge_dm WHERE channel_id = ? AND monday = ? AND kind = ?');
+  const saveDm = db.prepare('INSERT OR IGNORE INTO availability_nudge_dm (channel_id, monday, kind, user_id) VALUES (?, ?, ?, ?)');
+  const dropOldDms = db.prepare('DELETE FROM availability_nudge_dm WHERE channel_id = ? AND monday < ?');
   const getNudges = db.prepare('SELECT kind, message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday = ? ORDER BY kind');
   const saveNudge = db.prepare('INSERT OR REPLACE INTO availability_nudge (channel_id, monday, kind, message_id) VALUES (?, ?, ?, ?)');
   const getLiveNudges = db.prepare(`SELECT monday, kind, message_id AS messageId FROM availability_nudge
@@ -103,7 +114,10 @@ export function openStore(file) {
     liveNudges: (channelId, from) => getLiveNudges.all(channelId, from).map(row => ({ ...row })),
     // The message IDs of nudges for weeks before the given Monday, so they can be removed
     oldNudges: (channelId, before) => getOldNudges.all(channelId, before).map(row => row.messageId),
-    dropOldNudges: (channelId, before) => { dropOldNudges.run(channelId, before); },
+    dropOldNudges: (channelId, before) => { dropOldNudges.run(channelId, before); dropOldDms.run(channelId, before); },
+    // The user IDs a nudge messaged directly, as a Set
+    nudgeDms: (channelId, monday, kind) => new Set(getDms.all(channelId, monday, kind).map(row => row.userId)),
+    saveNudgeDm: (channelId, monday, kind, userId) => { saveDm.run(channelId, monday, kind, userId); },
     // [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince }], by login
     streamers: () => getStreamers.all().map(row => ({ ...row })),
     // Adds a channel, or updates its login, name and picture if it is already there.

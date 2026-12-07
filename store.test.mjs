@@ -84,3 +84,15 @@ test('handled patch notes are remembered once each', () => {
   assert.deepEqual([...store.patchNotes()].sort(), ['page:/a', 'update:/a#2026-12-03']);
   store.close();
 });
+
+test('the players a nudge messaged directly are remembered until its week is over', () => {
+  const store = openStore(':memory:');
+  store.saveNudgeDm('c', '2026-12-07', 'sunday', '1');
+  store.saveNudgeDm('c', '2026-12-07', 'sunday', '1');
+  store.saveNudgeDm('c', '2026-12-07', 'sunday', '2');
+  assert.deepEqual([...store.nudgeDms('c', '2026-12-07', 'sunday')], ['1', '2']);
+  assert.deepEqual([...store.nudgeDms('c', '2026-12-07', 'wednesday')], []);
+  store.dropOldNudges('c', '2026-12-14');
+  assert.deepEqual([...store.nudgeDms('c', '2026-12-07', 'sunday')], []);
+  store.close();
+});

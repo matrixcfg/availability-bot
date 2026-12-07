@@ -36,6 +36,12 @@ export function nudgeMessage(players, reacted, weekLabel, roleName, pinged = pla
   };
 }
 
+// The direct message a nudged player also gets, linking to the week's first day post.
+export function nudgeDirectMessage(weekLabel, roleName, link) {
+  return "Hey! You haven't reacted to **" + roleName + '** availability for **' + weekLabel + '** yet. '
+    + "React ❌ on the days you can't play: " + link;
+}
+
 // messages: the channel's recent messages, oldest first, each { id, mine, content, hasHours }:
 //   mine is true for the bot's own posts, hasHours when it has at least one hour reaction (7 to 12).
 // weeks: the Mondays of the weeks that should be up. keepFrom: the Monday of the oldest week to keep.

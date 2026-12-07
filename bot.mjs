@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
-import { closingText, isClosing, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
+import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
@@ -342,6 +342,7 @@ async function nudge(channel, role, keepFrom) {
   if (message) {
     const posted = await channel.send({ content: message.content, allowedMentions: { users: message.missing.slice(0, 100) } });
     messageId = posted.id;
+    await messagePlayers(channel, monday, due.kind, message.missing, posts, role);
   }
   for (const each of sent) if (each.messageId) await channel.messages.delete(each.messageId).catch(() => {});
   store.saveNudge(channel.id, monday, due.kind, messageId);
@@ -371,7 +372,33 @@ async function refreshNudges(channel, role, keepFrom) {
       continue;
     }
     if (message.content !== shown.content) await shown.edit({ content: message.content, allowedMentions: { parse: [] } });
+    await messagePlayers(channel, monday, kind, message.missing, posts, role);
     nudgeLooks.set(messageId, look);
+  }
+}
+
+// Sends each player a nudge names a direct message too, once per nudge (the store remembers who got one, even
+// across restarts). A player who has direct messages from server members turned off is skipped.
+async function messagePlayers(channel, monday, kind, players, posts, role) {
+  const done = store.nudgeDms(channel.id, monday, kind);
+  const first = [...posts.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp)[0];
+  if (!first) return;
+  const content = nudgeDirectMessage(weekText(new Date(monday + 'T00:00:00Z')), role.name, first.url);
+  let sent = 0, closed = 0;
+  for (const userId of players) {
+    if (done.has(userId)) continue;
+    try {
+      await client.users.send(userId, { content });
+      sent++;
+    } catch (error) {
+      if (error.code !== 50007) console.error('Could not message ' + userId + ' about availability:', error.message);
+      closed++;
+    }
+    store.saveNudgeDm(channel.id, monday, kind, userId);
+  }
+  if (sent || closed) {
+    console.log(role.name + ' availability nudge: messaged ' + sent + ' players directly'
+      + (closed ? ', ' + closed + ' could not be messaged (direct messages off).' : '.'));
   }
 }
 

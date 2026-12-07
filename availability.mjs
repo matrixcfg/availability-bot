@@ -15,14 +15,30 @@ export const isClosing = content => content.includes(closingText);
 export const isMemberDayPost = (message, day) => !message.mine && message.hasHours && !isClosing(message.content)
   && mentionsDate(message.content, day);
 
-// The ids of the day posts for the week starting on monday among the given messages: the bot's ('## Monday 12/7',
-// even from before it kept a record of its weeks) and members'. reference: today, for reading a heading's year.
-export const weekPosts = (messages, monday, reference) => messages.filter(message => weekDays(monday).some(day =>
-  isMemberDayPost(message, day) || (message.mine && readHeading(message.content, reference)?.getTime() === day.getTime())))
+// The day of the week starting on monday that a message is the day post for, or null: one of the bot's
+// ('## Monday 12/7', even from before it kept a record of its weeks) or a member's. reference: today, for a heading's year.
+export const postDay = (message, monday, reference) => weekDays(monday).find(day => isMemberDayPost(message, day)
+  || (message.mine && readHeading(message.content, reference)?.getTime() === day.getTime())) ?? null;
+
+// The ids of the day posts for the week starting on monday among the given messages.
+export const weekPosts = (messages, monday, reference) => messages.filter(message => postDay(message, monday, reference))
   .map(message => message.id);
 
-// The nudge under a week for the league's players who have not reacted on any of its days.
-// players: the member IDs with the league role; reacted: a Set of the member IDs who reacted on any day.
+// Who has reacted on every day of a week still to come. posts: [{ day, reacted }], each a day post's day (a Date)
+// and a Set of who reacted on it with anything (an hour or ❌); a day with two posts counts a react on either.
+// Days before from (today) no longer count. Returns a Set of member IDs.
+export function reactedEveryDay(posts, from) {
+  const days = new Map();
+  for (const { day, reacted } of posts) {
+    if (day < from) continue;
+    days.set(day.getTime(), new Set([...(days.get(day.getTime()) ?? []), ...reacted]));
+  }
+  const [first, ...rest] = days.values();
+  return new Set([...(first ?? [])].filter(id => rest.every(day => day.has(id))));
+}
+
+// The nudge under a week for the league's players who have not reacted on every day of it still to come.
+// players: the member IDs with the league role; reacted: a Set of the member IDs who did (reactedEveryDay).
 // pinged: when redrawing a nudge already up, the players it named, so it only ever loses names.
 // Returns { missing, content }, or null when everyone has reacted.
 export function nudgeMessage(players, reacted, weekLabel, roleName, pinged = players) {
@@ -31,15 +47,15 @@ export function nudgeMessage(players, reacted, weekLabel, roleName, pinged = pla
   return {
     missing,
     content: missing.map(id => '<@' + id + '>').join(' ') + '\n'
-      + 'Still need your reacts for **' + weekLabel + '** ⬆️ React ❌ on the days you can\'t play.\n'
-      + '-# ' + missing.length + ' of ' + players.length + ' ' + roleName + ' players haven\'t reacted yet',
+      + 'Still need your reacts on every day of **' + weekLabel + '** ⬆️ React your hours, or ❌ on the days you can\'t play.\n'
+      + '-# ' + missing.length + ' of ' + players.length + ' ' + roleName + ' players haven\'t reacted on every day yet',
   };
 }
 
 // The direct message a nudged player also gets, linking to the week's first day post.
 export function nudgeDirectMessage(weekLabel, roleName, link) {
-  return "Hey! You haven't reacted to **" + roleName + '** availability for **' + weekLabel + '** yet. '
-    + "React ❌ on the days you can't play: " + link;
+  return "Hey! You haven't reacted on every day of **" + roleName + '** availability for **' + weekLabel + '** yet. '
+    + "React your hours, or ❌ on the days you can't play: " + link;
 }
 
 // messages: the channel's recent messages, oldest first, each { id, mine, content, hasHours }:

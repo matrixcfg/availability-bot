@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
-import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
+import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
@@ -93,7 +93,7 @@ const gameCommand = new SlashCommandBuilder()
     .setMaxLength(40))
   .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
   .addStringOption(option => option.setName('time')
-    .setDescription('Eastern time, e.g. 9pm, 10:30pm or midnight (midnight counts as the end of that date)').setRequired(true))
+    .setDescription('Eastern time, e.g. 9pm or midnight (end of that date); 1am is on the date itself').setRequired(true))
   .addStringOption(option => option.setName('size').setDescription('Team size: how many available players go in the lineup')
     .setRequired(true).addChoices(...Object.keys(teamSizes).map(size => ({ name: size, value: size }))))
   .addStringOption(option => option.setName('note').setDescription('Shown in brackets after the opponent, e.g. Chall')
@@ -270,7 +270,15 @@ async function weekMessages(channel, monday) {
     });
     if (message) posts.set(message.id, message);
   }
-  const records = recent.map(message => ({
+  for (const id of weekPosts(recent.map(message => dayRecord(message, slotOf)), monday, today(POLL_TIMEZONE))) {
+    posts.set(id, recent.find(message => message.id === id));
+  }
+  return posts;
+}
+
+// A message as availability.mjs reads it: { id, mine, content, hasHours }.
+function dayRecord(message, slotOf) {
+  return {
     id: message.id,
     mine: message.author.id === client.user.id,
     content: message.content,
@@ -278,15 +286,18 @@ async function weekMessages(channel, monday) {
       const slot = slotOf(reaction.emoji);
       return slot !== null && slot < 6;
     }),
-  }));
-  for (const id of weekPosts(records, monday, today(POLL_TIMEZONE))) posts.set(id, recent.find(message => message.id === id));
-  return posts;
+  };
 }
 
-// Everyone who reacted with anything on any of the given posts.
-async function reactedTo(posts) {
-  const reacted = new Set();
+// Everyone who reacted with anything (an hour or ❌) on every day still to come of the week starting on monday,
+// given that week's day posts (weekMessages).
+async function reactedTo(channel, posts, monday) {
+  const slotOf = await slotReader(channel.guild);
+  const days = [];
   for (const message of posts.values()) {
+    const day = postDay(dayRecord(message, slotOf), monday, today(POLL_TIMEZONE));
+    if (!day) continue;
+    const reacted = new Set();
     for (const reaction of message.reactions.cache.values()) {
       for (let after; ;) {
         const users = await reaction.users.fetch({ limit: 100, after });
@@ -295,8 +306,9 @@ async function reactedTo(posts) {
         after = users.lastKey();
       }
     }
+    days.push({ day, reacted });
   }
-  return reacted;
+  return reactedEveryDay(days, today(POLL_TIMEZONE));
 }
 
 // The member IDs with the role, bots left out. Listing members needs Server Members Intent turned on in the
@@ -339,7 +351,7 @@ async function nudge(channel, role, keepFrom) {
   // A week only just posted (by hand, or after the bot was down) gives players a few hours first.
   if (Date.now() - Math.min(...[...posts.values()].map(message => message.createdTimestamp)) < 6 * 3600000) return null;
 
-  const message = nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(posts), weekText(due.monday), role.name);
+  const message = nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(channel, posts, due.monday), weekText(due.monday), role.name);
   let messageId = null;
   if (message) {
     const posted = await channel.send({ content: message.content, allowedMentions: { users: message.missing.slice(0, 100) } });
@@ -358,14 +370,14 @@ const nudgeLooks = new Map(); // nudge message ID -> the reaction counts it was 
 async function refreshNudges(channel, role, keepFrom) {
   for (const { monday, kind, messageId } of store.liveNudges(channel.id, keepFrom)) {
     const posts = await weekMessages(channel, new Date(monday + 'T00:00:00Z'));
-    const look = [...posts.values()].map(post => post.id + ':' + post.reactions.cache.map(r => r.count).join(',')).join(' ');
+    const look = today(POLL_TIMEZONE).toISOString().slice(0, 10) + ' ' + [...posts.values()].map(post => post.id + ':' + post.reactions.cache.map(r => r.count).join(',')).join(' ');
     if (nudgeLooks.get(messageId) === look) continue;
     const shown = await channel.messages.fetch(messageId).catch(error => {
       if (error.code === 10008) return null; // deleted by hand
       throw error;
     });
     const pinged = shown ? [...shown.content.matchAll(/<@!?(\d+)>/g)].map(match => match[1]) : [];
-    const message = shown && nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(posts),
+    const message = shown && nudgeMessage(await rolePlayers(channel.guild, role), await reactedTo(channel, posts, new Date(monday + 'T00:00:00Z')),
       weekText(new Date(monday + 'T00:00:00Z')), role.name, pinged);
     if (!message) {
       if (shown) await shown.delete().catch(() => {});
@@ -564,7 +576,7 @@ async function game(interaction) {
   const warning = (forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
     : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.')
     + (canAttach ? '' : '\nThe bot needs Attach Files in <#' + forum.id + '> to add the calendar file for phones.');
-  return interaction.editReply('Scheduled: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
+  return interaction.editReply('Scheduled for <t:' + unix + ':F>: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
 }
 
 // The lineup post's message: the saved top and bottom around the current lineup, with the buttons under it.

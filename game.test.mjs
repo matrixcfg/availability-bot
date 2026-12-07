@@ -19,7 +19,7 @@ test('times are read the way the schedule writes them', () => {
   assert.equal(hhmm('12am'), '24:00');
   assert.equal(hhmm('12'), '24:00');
   assert.equal(hhmm('12:30am'), '24:30');
-  assert.equal(hhmm('1am'), '25:00');
+  assert.equal(hhmm('1am'), '1:00'); // on the date itself, not the end of its evening
   assert.equal(hhmm('10am'), '10:00');
   assert.equal(hhmm('12pm'), '12:00');
   for (const bad of ['', 'tonight', '25:00', '9:75pm', '13pm', '0am']) assert.equal(parseTime(bad), null, bad);
@@ -128,4 +128,10 @@ test('post titles follow the schedule forums', () => {
   const midnight = resolveGame('12/5', 'midnight', zone, now);
   assert.equal(gameTitle({ team: 'NØX', opponent: 'EP', note: 'Chall', ...midnight, zone: 'ET' }), 'NØX vs EP (Chall) 12/5 @ midnight ET');
   assert.equal(title({ opponent: 'x'.repeat(120) }).length, 100);
+});
+
+test('an am game is on the date given: 12/7 @ 1am, asked for on the evening of 12/6, is a few hours away', () => {
+  const now = new Date('2026-12-07T02:55:00Z'); // 9:55pm ET on 12/6
+  assert.equal(resolveGame('12/7', '1am', 'America/New_York', now).start.toISOString(), '2026-12-07T06:00:00.000Z');
+  assert.equal(resolveGame('12/7', 'midnight', 'America/New_York', now).start.toISOString(), '2026-12-08T05:00:00.000Z');
 });

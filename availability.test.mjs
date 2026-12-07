@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nudgeDirectMessage, nudgeMessage, planWeeks, weekPosts } from './availability.mjs';
+import { nudgeDirectMessage, nudgeMessage, planWeeks, reactedEveryDay, weekPosts } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -72,11 +72,11 @@ test('a week the bot recorded is never posted again, and its messages go with it
   assert.deepEqual([kept.post, kept.remove, kept.forget], [[], [], []]);
 });
 
-test('a nudge pings only the players who reacted on no day, and there is none when everyone did', () => {
+test('a nudge pings only the players who have not reacted on every day, and there is none when everyone has', () => {
   const nudge = nudgeMessage(['1', '2', '3'], new Set(['2', '9']), 'Monday 12/14 to Sunday 12/20', 'NØX');
   assert.deepEqual(nudge.missing, ['1', '3']);
-  assert.equal(nudge.content, '<@1> <@3>\nStill need your reacts for **Monday 12/14 to Sunday 12/20** ⬆️ '
-    + 'React ❌ on the days you can\'t play.\n-# 2 of 3 NØX players haven\'t reacted yet');
+  assert.equal(nudge.content, '<@1> <@3>\nStill need your reacts on every day of **Monday 12/14 to Sunday 12/20** ⬆️ '
+    + 'React your hours, or ❌ on the days you can\'t play.\n-# 2 of 3 NØX players haven\'t reacted on every day yet');
   assert.equal(nudgeMessage(['2'], new Set(['2']), 'week', 'NØX'), null);
 });
 
@@ -100,6 +100,19 @@ test('a nudge already up only loses names as players react, never gains them', (
 
 test('a nudged player is also messaged directly, with a link to the week', () => {
   assert.equal(nudgeDirectMessage('Monday 12/7 to Sunday 12/13', 'NØX', 'https://discord.com/channels/1/2/3'),
-    "Hey! You haven't reacted to **NØX** availability for **Monday 12/7 to Sunday 12/13** yet. "
-    + "React ❌ on the days you can't play: https://discord.com/channels/1/2/3");
+    "Hey! You haven't reacted on every day of **NØX** availability for **Monday 12/7 to Sunday 12/13** yet. "
+    + "React your hours, or ❌ on the days you can't play: https://discord.com/channels/1/2/3");
+});
+
+test('a player counts as reacted only with a react on every day still to come', () => {
+  const day = d => new Date('2026-12-' + String(d).padStart(2, '0') + 'T00:00:00Z');
+  const posts = [
+    { day: day(7), reacted: new Set(['a', 'b']) },
+    { day: day(8), reacted: new Set(['a', 'b', 'c']) },
+    { day: day(9), reacted: new Set(['a']) },
+    { day: day(9), reacted: new Set(['c']) }, // a member's post for the same day
+  ];
+  assert.deepEqual([...reactedEveryDay(posts, day(7))], ['a']);
+  assert.deepEqual([...reactedEveryDay(posts, day(8))].sort(), ['a', 'c']); // Monday is over
+  assert.deepEqual([...reactedEveryDay([], day(7))], []);
 });

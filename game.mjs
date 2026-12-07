@@ -1,6 +1,6 @@
 // Working out when a scheduled game starts, and the title its forum post gets.
-// A game belongs to an evening: midnight and early-morning times count as the end of the given date's evening,
-// the same way the schedule writes "Midnight" under the day it follows.
+// Midnight and 12:xx am count as the end of the given date's evening, the same way the schedule writes "Midnight"
+// under the day it follows. Other am times (1am, 2:30am) are on the given date itself: 12/7 @ 1am is the night of 12/6.
 import { parseDate, today } from './week.mjs';
 
 const maxAheadDays = 90;
@@ -20,7 +20,7 @@ export function parseTime(text) {
   if (minute > 59 || hour > 23) return null;
   if (suffix && (hour === 0 || hour > 12)) return null;
   if (suffix === 'p') hour = hour === 12 ? 12 : hour + 12;
-  else if (suffix === 'a') hour = hour === 12 ? 24 : hour < 6 ? hour + 24 : hour;
+  else if (suffix === 'a') hour = hour === 12 ? 24 : hour;
   else if (hour === 0 || hour === 12) hour = 24;
   else if (hour < 12) hour += 12;
   return hour * 60 + minute;

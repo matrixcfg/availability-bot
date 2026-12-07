@@ -74,7 +74,8 @@ Add `test:True` to try `/game` in the live server without bothering anyone: the 
 The lineup post has two buttons anyone can use for themselves:
 
 - **Take open spot** puts you in the first open spot (moving you up if you were a sub). It only shows while a spot is open.
-- **Drop out** takes you out. Your spot goes to the first sub, or shows as *open* if there are none.
+- **Join subs** adds you to the end of the subs. It shows once every spot is taken; a starter who taps it moves to the subs and the first sub takes their spot.
+- **Drop out** takes you out (of the lineup or the subs). Your spot goes to the first sub, or shows as *open* if there are none.
 
 ![Someone takes the open spot, then a starter drops out and a sub moves up](docs/images/lineup-buttons.gif)
 
@@ -83,12 +84,13 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 | Command | Does |
 | --- | --- |
 | `/lineup add player:@X` | Puts X in the first open spot; a sub moves up |
-| `/lineup remove player:@X` | Takes X out; the first sub moves up, or the spot opens |
+| `/lineup sub player:@X` | Adds X to the end of the subs; if X was a starter, the first sub takes their spot (or it opens) |
+| `/lineup remove player:@X` | Takes X out of the lineup or the subs; for a starter, the first sub moves up, or the spot opens |
 | `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
 
 ![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)
 
-Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
+Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot or was added as a sub. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
 ## Twitch go-live posts
 
@@ -168,7 +170,7 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
 - `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.
-- `lineup.mjs` holds a game's lineup and the add, remove and swap rules.
+- `lineup.mjs` holds a game's lineup and the add, sub, remove and swap rules.
 - `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 

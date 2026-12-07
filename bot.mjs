@@ -3,7 +3,7 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -107,7 +107,9 @@ const lineupCommand = new SlashCommandBuilder()
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('add').setDescription('Put someone in the first open spot (a sub moves up)')
     .addUserOption(option => option.setName('player').setDescription('Who to add').setRequired(true)))
-  .addSubcommand(sub => sub.setName('remove').setDescription('Take someone out; the first sub moves up, or the spot opens')
+  .addSubcommand(sub => sub.setName('sub').setDescription('Add someone to the subs (a starter moves down; the first sub takes their spot)')
+    .addUserOption(option => option.setName('player').setDescription('Who to add as a sub').setRequired(true)))
+  .addSubcommand(sub => sub.setName('remove').setDescription('Take a starter or sub out; for a starter, the first sub moves up')
     .addUserOption(option => option.setName('player').setDescription('Who to take out').setRequired(true)))
   .addSubcommand(sub => sub.setName('swap').setDescription('Replace a starter with someone else in the same spot')
     .addUserOption(option => option.setName('out').setDescription('The starter coming out').setRequired(true))
@@ -566,10 +568,11 @@ async function game(interaction) {
 }
 
 // The lineup post's message: the saved top and bottom around the current lineup, with the buttons under it.
-// Take open spot only shows while a spot is open; Drop out is always there.
+// Take open spot shows while a spot is open, Join subs once the lineup is full; Drop out is always there.
 function lineupMessage(saved) {
   const buttons = [
     openSpots(saved) ? new ButtonBuilder().setCustomId('lineup:take').setLabel('Take open spot').setStyle(ButtonStyle.Success) : null,
+    openSpots(saved) ? null : new ButtonBuilder().setCustomId('lineup:sub').setLabel('Join subs').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('lineup:drop').setLabel('Drop out').setStyle(ButtonStyle.Secondary),
   ].filter(Boolean);
   return {
@@ -606,10 +609,11 @@ async function changeLineup(interaction, change) {
 function lineupButton(interaction) {
   const id = interaction.user.id;
   if (interaction.customId === 'lineup:take') return changeLineup(interaction, lineup => addPlayer(lineup, id));
+  if (interaction.customId === 'lineup:sub') return changeLineup(interaction, lineup => addSub(lineup, id));
   if (interaction.customId === 'lineup:drop') return changeLineup(interaction, lineup => removePlayer(lineup, id));
 }
 
-// /lineup add, remove and swap: a leader changing the lineup of the post they run it in.
+// /lineup add, sub, remove and swap: a leader changing the lineup of the post they run it in.
 function lineup(interaction) {
   const player = name => interaction.options.getUser(name, true);
   const sub = interaction.options.getSubcommand();
@@ -617,6 +621,7 @@ function lineup(interaction) {
     if (player(name).bot) return interaction.reply({ content: 'Bots cannot be in a lineup.', flags: MessageFlags.Ephemeral });
   }
   if (sub === 'add') return changeLineup(interaction, saved => addPlayer(saved, player('player').id));
+  if (sub === 'sub') return changeLineup(interaction, saved => addSub(saved, player('player').id));
   if (sub === 'remove') return changeLineup(interaction, saved => removePlayer(saved, player('player').id));
   return changeLineup(interaction, saved => swapPlayers(saved, player('out').id, player('in').id));
 }

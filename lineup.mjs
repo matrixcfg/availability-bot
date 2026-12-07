@@ -49,6 +49,21 @@ export function removePlayer(lineup, id) {
   };
 }
 
+// Puts a member at the end of the subs. A starter moving to the subs gives their spot to the first sub, or leaves it open.
+export function addSub(lineup, id) {
+  if (lineup.subs.includes(id)) throw new Error(mention(id) + ' is already a sub.');
+  const spot = lineup.spots.indexOf(id);
+  if (spot < 0) {
+    return { lineup: { ...lineup, subs: [...lineup.subs, id] }, note: mention(id) + ' is on the subs.', ping: [id] };
+  }
+  const [next, ...rest] = lineup.subs;
+  return {
+    lineup: { spots: lineup.spots.with(spot, next ?? null), subs: [...rest, id] },
+    note: mention(id) + ' moves to the subs. ' + (next ? mention(next) + ' moves up to spot ' + (spot + 1) + '.' : 'Spot ' + (spot + 1) + ' is open.'),
+    ping: next ? [next] : [],
+  };
+}
+
 // Replaces a starter with someone else in the same spot. A sub who comes in trades places with the starter.
 export function swapPlayers(lineup, out, into) {
   const spot = lineup.spots.indexOf(out);

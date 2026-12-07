@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addPlayer, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -36,4 +36,14 @@ test('swapping keeps the spot, and a sub trades places with the starter', () => 
   assert.deepEqual(swapPlayers({ spots: ['a', 'b'], subs: ['s', 't'] }, 'a', 't').lineup, { spots: ['t', 'b'], subs: ['s', 'a'] });
   assert.throws(() => swapPlayers({ spots: ['a'], subs: [] }, 'x', 'y'), /not in the lineup/);
   assert.throws(() => swapPlayers({ spots: ['a', 'b'], subs: [] }, 'a', 'b'), /already in the lineup/);
+});
+
+test('adding a sub puts them at the end of the subs, and a starter gives their spot to the first sub', () => {
+  assert.deepEqual(addSub({ spots: ['a', null], subs: ['s'] }, 'x'),
+    { lineup: { spots: ['a', null], subs: ['s', 'x'] }, note: '<@x> is on the subs.', ping: ['x'] });
+  assert.deepEqual(addSub({ spots: ['a', 'b'], subs: ['s', 't'] }, 'a'),
+    { lineup: { spots: ['s', 'b'], subs: ['t', 'a'] }, note: '<@a> moves to the subs. <@s> moves up to spot 1.', ping: ['s'] });
+  assert.deepEqual(addSub({ spots: ['a', 'b'], subs: [] }, 'b'),
+    { lineup: { spots: ['a', null], subs: ['b'] }, note: '<@b> moves to the subs. Spot 2 is open.', ping: [] });
+  assert.throws(() => addSub({ spots: ['a'], subs: ['s'] }, 's'), /already a sub/);
 });

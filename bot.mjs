@@ -19,7 +19,7 @@ import {
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
-  LEADER_ROLE = 'Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
+  LEADER_ROLE = 'Leaders, PXL Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
   PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE,
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
@@ -829,12 +829,17 @@ async function checkPatchNotes() {
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 
-// Only members with the leader role (or Administrator) may use the bot.
+// Only members with one of the leader roles (LEADER_ROLE, comma-separated) or Administrator may use the bot.
+// A role in the list that the server does not have is skipped.
+const leaderRoles = LEADER_ROLE.split(',').map(each => each.trim()).filter(Boolean);
 async function isLeader(interaction) {
   if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
-  const role = await findRole(interaction.guild, LEADER_ROLE);
   const roles = interaction.member?.roles;
-  return Array.isArray(roles) ? roles.includes(role.id) : Boolean(roles?.cache.has(role.id));
+  for (const setting of leaderRoles) {
+    const role = await findRole(interaction.guild, setting).catch(() => null);
+    if (role && (Array.isArray(roles) ? roles.includes(role.id) : roles?.cache.has(role.id))) return true;
+  }
+  return false;
 }
 
 client.on(Events.InteractionCreate, interaction => {
@@ -851,7 +856,7 @@ client.on(Events.InteractionCreate, interaction => {
     label = '/' + interaction.commandName;
     run = async () => {
       if (!await isLeader(interaction)) {
-        return interaction.reply({ content: 'Only ' + LEADER_ROLE + ' can use this.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + ' can use this.', flags: MessageFlags.Ephemeral });
       }
       return action(interaction);
     };

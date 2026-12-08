@@ -148,7 +148,7 @@ Keep the process running: besides answering commands, it posts and clears the av
 - `PATCHNOTES_CHANNEL_ID` is the channel Modern Warfare multiplayer patch notes go in, and `PATCHNOTES_ROLE` (optional, ID or exact name) is pinged in each post. Leave the channel unset to turn the posts off. The bot needs View Channel, Send Messages and Embed Links there.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
 - `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, which availability weeks the bot posted, the Twitch list with each live post, and which patch notes it has handled. Default `data`.
-- `LEADER_ROLE` is the role allowed to use the bot, by ID or exact name. Default `Leaders`. Anyone without it (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
+- `LEADER_ROLE` is the roles allowed to use the bot, by ID or exact name, separated by commas. Default `Leaders, PXL Leaders`. Anyone without one of them (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the Leaders role there hides them from everyone else.
 
 ## Docker
 

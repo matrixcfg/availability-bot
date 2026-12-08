@@ -93,7 +93,7 @@ const gameCommand = new SlashCommandBuilder()
     .setMaxLength(40))
   .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
   .addStringOption(option => option.setName('time')
-    .setDescription('Eastern time, e.g. 9pm or midnight (end of that date); 1am is on the date itself').setRequired(true))
+    .setDescription('Eastern time, e.g. 9pm or 12am. 12/9 12am is the midnight that starts 12/9').setRequired(true))
   .addStringOption(option => option.setName('size').setDescription('Team size: how many available players go in the lineup')
     .setRequired(true).addChoices(...Object.keys(teamSizes).map(size => ({ name: size, value: size }))))
   .addStringOption(option => option.setName('note').setDescription('Shown in brackets after the opponent, e.g. Chall')
@@ -509,7 +509,7 @@ async function game(interaction) {
   const role = await findRole(guild, roleSetting);
   const size = interaction.options.getString('size', true);
   const quiet = interaction.options.getBoolean('test') ?? false;
-  const { picked, source } = await availablePlayers(guild, availability, when.date, when.minutes, size);
+  const { picked, source } = await availablePlayers(guild, availability, when.evening.date, when.evening.minutes, size);
   const lineup = newLineup(teamSizes[size], picked);
 
   const tag = quiet ? '[TEST] ' : '';

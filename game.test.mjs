@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -15,10 +15,10 @@ test('times are read the way the schedule writes them', () => {
   assert.equal(hhmm('10:30 PM est'), '22:30');
   assert.equal(hhmm('9:30'), '21:30'); // no am or pm: an evening hour
   assert.equal(hhmm('21:00'), '21:00');
-  assert.equal(hhmm('Midnight'), '24:00');
-  assert.equal(hhmm('12am'), '24:00');
-  assert.equal(hhmm('12'), '24:00');
-  assert.equal(hhmm('12:30am'), '24:30');
+  assert.equal(hhmm('Midnight'), '0:00');
+  assert.equal(hhmm('12am'), '0:00');
+  assert.equal(hhmm('12'), '0:00');
+  assert.equal(hhmm('12:30am'), '0:30');
   assert.equal(hhmm('1am'), '1:00'); // on the date itself, not the end of its evening
   assert.equal(hhmm('10am'), '10:00');
   assert.equal(hhmm('12pm'), '12:00');
@@ -26,7 +26,7 @@ test('times are read the way the schedule writes them', () => {
 });
 
 test('a start time maps to the availability reaction for its hour', () => {
-  assert.deepEqual(['7pm', '9pm', '9:30pm', '11:59pm', 'midnight', '12:30am', '6:30pm', '1am'].map(text => slotIndex(parseTime(text))),
+  assert.deepEqual(['7pm', '9pm', '9:30pm', '11:59pm', 'midnight', '12:30am', '6:30pm', '1am'].map(text => slotIndex(gameEvening(new Date(0), parseTime(text)).minutes)),
     [0, 2, 2, 4, 5, 5, null, null]);
 });
 
@@ -100,14 +100,15 @@ test('a post is matched to a day by its M/D date', () => {
 
 test('labels round-trip', () => {
   assert.deepEqual(['9pm', '9:30pm', 'midnight', '12:30am', '1am', 'noon', '10am'].map(text => timeLabel(parseTime(text))),
-    ['9pm', '9:30pm', 'midnight', '12:30am', '1am', 'noon', '10am']);
+    ['9pm', '9:30pm', '12am', '12:30am', '1am', 'noon', '10am']);
 });
 
-test('a game starts at the right moment, with midnight at the end of that evening', () => {
+test('a game starts at the right moment, with 12am starting the date given', () => {
   const start = (date, time) => resolveGame(date, time, zone, now).start.toISOString();
   assert.equal(start('12/5', '10pm'), '2026-12-06T03:00:00.000Z');
   assert.equal(start('saturday', '11:30pm'), '2026-12-06T04:30:00.000Z');
-  assert.equal(start('12/5', 'midnight'), '2026-12-06T05:00:00.000Z');
+  assert.equal(start('12/6', '12am'), '2026-12-06T05:00:00.000Z');
+  assert.equal(start('12/6', 'midnight'), '2026-12-06T05:00:00.000Z');
   assert.equal(start('1/4', '9pm'), '2027-01-05T02:00:00.000Z');
   const march = new Date('2027-03-10T18:00:00Z');
   assert.equal(resolveGame('2027-03-15', '9pm', zone, march).start.toISOString(), '2027-03-16T01:00:00.000Z'); // after DST starts
@@ -125,13 +126,14 @@ test('post titles follow the schedule forums', () => {
   const game = resolveGame('12/5', '10pm', zone, now);
   const title = extra => gameTitle({ team: 'NØX', opponent: '5*', ...game, zone: zoneLabel(zone, game.start), ...extra });
   assert.equal(title(), 'NØX vs 5* 12/5 @ 10pm ET');
-  const midnight = resolveGame('12/5', 'midnight', zone, now);
-  assert.equal(gameTitle({ team: 'NØX', opponent: 'EP', note: 'Chall', ...midnight, zone: 'ET' }), 'NØX vs EP (Chall) 12/5 @ midnight ET');
+  const midnight = resolveGame('12/6', '12am', zone, now);
+  assert.equal(gameTitle({ team: 'NØX', opponent: 'EP', note: 'Chall', ...midnight, zone: 'ET' }), 'NØX vs EP (Chall) 12/6 @ 12am ET');
+  assert.deepEqual(midnight.evening, { date: new Date('2026-12-05T00:00:00Z'), minutes: 1440 }); // 12/5's 12 react
   assert.equal(title({ opponent: 'x'.repeat(120) }).length, 100);
 });
 
-test('an am game is on the date given: 12/7 @ 1am, asked for on the evening of 12/6, is a few hours away', () => {
+test('am games are on the date given: 12/7 @ 1am, asked for on the evening of 12/6, is a few hours away', () => {
   const now = new Date('2026-12-07T02:55:00Z'); // 9:55pm ET on 12/6
   assert.equal(resolveGame('12/7', '1am', 'America/New_York', now).start.toISOString(), '2026-12-07T06:00:00.000Z');
-  assert.equal(resolveGame('12/7', 'midnight', 'America/New_York', now).start.toISOString(), '2026-12-08T05:00:00.000Z');
+  assert.equal(resolveGame('12/7', '12am', 'America/New_York', now).start.toISOString(), '2026-12-07T05:00:00.000Z');
 });

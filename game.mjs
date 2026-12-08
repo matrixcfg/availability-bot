@@ -1,16 +1,16 @@
 // Working out when a scheduled game starts, and the title its forum post gets.
-// Midnight and 12:xx am count as the end of the given date's evening, the same way the schedule writes "Midnight"
-// under the day it follows. Other am times (1am, 2:30am) are on the given date itself: 12/7 @ 1am is the night of 12/6.
-import { parseDate, today } from './week.mjs';
+// A game's date and time are taken as written: 12/9 @ 12am is the midnight that starts 12/9, the night of 12/8.
+// A game from midnight to 12:59am still belongs to the evening before for availability (that evening's 12 react).
+import { addDays, parseDate, today } from './week.mjs';
 
 const maxAheadDays = 90;
 
 // '9pm', '9:30pm', '930pm', '10:30 PM', '21:00', '1130', 'midnight' or 'noon', optionally followed by 'est' or 'et'.
-// Returns minutes from the start of the given date (midnight is 1440), or null if it cannot be read.
+// Returns minutes from the start of the given date (midnight, 12am, is 0), or null if it cannot be read.
 // Without am or pm, 1 to 11 are taken as evening hours and 12 as midnight, since games are played at night.
 export function parseTime(text) {
   const value = text.trim().toLowerCase().replace(/\s+/g, '').replace(/(est|edt|et)$/, '');
-  if (value === 'midnight') return 24 * 60;
+  if (value === 'midnight') return 0;
   if (value === 'noon') return 12 * 60;
   const match = /^(\d{1,2})(?::?(\d{2}))?(am|pm|a|p)?$/.exec(value);
   if (!match) return null;
@@ -20,14 +20,15 @@ export function parseTime(text) {
   if (minute > 59 || hour > 23) return null;
   if (suffix && (hour === 0 || hour > 12)) return null;
   if (suffix === 'p') hour = hour === 12 ? 12 : hour + 12;
-  else if (suffix === 'a') hour = hour === 12 ? 24 : hour;
-  else if (hour === 0 || hour === 12) hour = 24;
+  else if (suffix === 'a') hour = hour === 12 ? 0 : hour;
+  else if (hour === 12) hour = 0;
   else if (hour < 12) hour += 12;
   return hour * 60 + minute;
 }
 
-// Which availability reaction covers a start time: 0 for the 7 o'clock reaction up to 5 for 12 (midnight).
-// A game starting part way through an hour uses that hour's reaction. Null outside 7pm to 12:59am.
+// Which availability reaction covers a start time in minutes from the start of its evening's date (gameEvening):
+// 0 for the 7 o'clock reaction up to 5 for 12 (midnight, 1440). A game starting part way through an hour uses
+// that hour's reaction. Null outside 7pm to 12:59am.
 export function slotIndex(minutes) {
   const hour = Math.floor(minutes / 60);
   return hour >= 19 && hour <= 24 ? hour - 19 : null;
@@ -158,15 +159,20 @@ export function resolveGame(dateText, timeText, timezone, now = new Date()) {
   const date = parseDate(dateText, today(timezone, now));
   if (!date) throw new Error('Could not read "' + dateText + '" as a date. Use 12/12, 2026-12-12 or a weekday such as friday.');
   const minutes = parseTime(timeText);
-  if (minutes === null) throw new Error('Could not read "' + timeText + '" as a time. Use 9pm, 10:30pm or midnight.');
+  if (minutes === null) throw new Error('Could not read "' + timeText + '" as a time. Use 9pm, 10:30pm or 12am.');
   const start = zonedTime(date, minutes, timezone);
   if (start <= now) throw new Error('That time has already passed.');
   if (start - now > maxAheadDays * 86400000) throw new Error('That game is more than ' + maxAheadDays + ' days away.');
-  return { date, minutes, start };
+  return { date, minutes, start, evening: gameEvening(date, minutes) };
 }
 
-// 'NØX vs 5* 12/5 @ 10pm ET', or 'NØX vs EP (Chall) 12/4 @ midnight ET' with a note.
-// The date is the evening the game belongs to, even for a midnight game.
+// The evening a game belongs to, for reading availability: a game from midnight to 12:59am is the end of the
+// evening before, at 1440 minutes and up. Returns { date, minutes }.
+export function gameEvening(date, minutes) {
+  return minutes < 60 ? { date: addDays(date, -1), minutes: minutes + 24 * 60 } : { date, minutes };
+}
+
+// 'NØX vs 5* 12/5 @ 10pm ET', or 'NØX vs EP (Chall) 12/5 @ 12am ET' with a note: the date and time as given.
 export function gameTitle({ team, opponent, note, date, minutes, zone }) {
   const day = (date.getUTCMonth() + 1) + '/' + date.getUTCDate();
   return (team + ' vs ' + opponent + (note ? ' (' + note + ')' : '') + ' ' + day + ' @ ' + timeLabel(minutes) + ' ' + zone)

@@ -45,7 +45,7 @@ Add `ping:@Role` to notify a role in the closing line.
 
 ```
 /game league:CBL opponent:5* date:12/12 time:10pm size:6v6
-/game league:PXL opponent:EP date:friday time:midnight size:5v5 note:Chall
+/game league:PXL opponent:EP date:12/12 time:12am size:5v5 note:Chall
 ```
 
 ![Typing /game in Discord](docs/images/game-command.png)
@@ -63,7 +63,7 @@ It does four things:
    A post counts as that day's when its text has the date as M/D (`Monday 12/7`, `12/07`) and it has hour reactions; the newest one wins. Each reaction's hour is read from the emoji: 7️⃣ to 🔟, clock faces 🕖 to 🕛, ❌ ✖️ 🚫 ⛔ for can't make it, and server emojis whose name holds the hour (`keycap_11`, `7_`, `10`, `seven`). So a post using the server's `7_` … `12` emojis works the same as the bot's own. The post lists the lineup one player per line, numbered 1️⃣ to 6️⃣ with unfilled spots shown as *open*, then the subs together on one line after 🔄, the way leaders post lineups by hand. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
 4. **Clears the post's followers 4 hours after the start.** Pinging a role in a post makes everyone in it follow the post; once the game is over the bot removes them all, so old games drop out of everyone's thread list. Anyone can still open the post, and posting in it follows it again.
 
-Times are Eastern. Midnight and 12:xx AM count as the end of the given date's evening, so `date:12/4 time:midnight` is the midnight after Friday 12/4, and the title still says 12/4. Other AM times are on the date itself: `date:12/7 time:1am` is 1 AM on 12/7, the night of 12/6. The reply to `/game` shows the full day and time it scheduled, in your own time zone, so a wrong day is easy to spot. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00` or `midnight`.
+Times are Eastern, and the date and time are taken as written: `date:12/9 time:12am` is the midnight that starts 12/9 (the night of Tuesday 12/8), and the title says `12/9 @ 12am`. `midnight` means the same as `12am`. A game from 12am to 12:59am still takes its lineup from the evening before: 12/8's 12 reacts. The reply to `/game` shows the full day and time it scheduled, in your own time zone, so a wrong day is easy to spot. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00`, `12am` or `midnight`.
 
 To cancel or move a game, edit or delete the event and the post in Discord. The bot only remembers when to clear each post's followers; a deleted post is skipped, and a moved game is still cleared 4 hours after the time first given.
 

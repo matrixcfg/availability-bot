@@ -24,42 +24,38 @@ export function readForm({ activision, twitch, platform }) {
   return { info: { activision: id, platform, twitch: login } };
 }
 
-// The roster message: everyone's info grouped by platform, as embeds (each one's text stays under Discord's limit).
+// The list: one block per player, like #roster (mention, Activision ID, Twitch link, platform), so a block can be
+// copied and pasted whole. Sorted A to Z by Activision ID.
+// Returns the messages to post, in order, each one embed of at most `size` characters, so the list never runs out
+// of room: it carries on in another message. The first one carries the heading; the last, the counts.
 // entries: [{ userId, activision, platform, twitch }]
-export function rosterMessage(entries) {
-  const lines = [];
-  for (const platform of platforms) {
-    const group = entries.filter(each => each.platform === platform)
-      .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }));
-    if (!group.length) continue;
-    if (lines.length) lines.push('');
-    lines.push('**' + platform + '** (' + group.length + ')');
-    for (const each of group) {
-      lines.push('<@' + each.userId + '> · `' + each.activision + '`'
-        + (each.twitch ? ' · [twitch.tv/' + each.twitch + '](<https://www.twitch.tv/' + each.twitch + '>)' : ''));
+export function rosterMessages(entries, size = 4000) {
+  const blocks = [...entries]
+    .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
+    .map(each => ['<@' + each.userId + '>', '`' + each.activision + '`']
+      .concat(each.twitch ? ['https://www.twitch.tv/' + each.twitch] : [], [each.platform]).join('\n'));
+  const texts = [];
+  let text = '';
+  for (const block of blocks) {
+    if (text && text.length + 2 + block.length > size) {
+      texts.push(text); // full: carry on in the next message
+      text = '';
     }
+    text += (text ? '\n\n' : '') + block;
   }
-  // One message's embeds hold 6000 characters in all, about 60 players; past that the rest are counted, not listed.
-  const chunks = [];
-  let total = 0;
-  const all = lines.length ? lines : ['Nobody yet. Press the button to add yours.'];
-  for (const [index, line] of all.entries()) {
-    if (total + line.length + 1 > 5800) {
-      const left = all.slice(index).filter(each => each.startsWith('<@')).length;
-      chunks[chunks.length - 1] += '\n…and ' + left + ' more';
-      break;
-    }
-    total += line.length + 1;
-    if (chunks.length && chunks.at(-1).length + line.length + 1 <= 4000) chunks[chunks.length - 1] += '\n' + line;
-    else chunks.push(line);
-  }
-  return {
-    content: '## 🎮 Player info\nPress **Add / update my info** to add your Activision ID, platform and Twitch. '
-      + 'Only you see the form, and you can change it any time.',
-    embeds: chunks.map((text, index) => ({
-      description: text,
+  texts.push(text || 'Nobody yet. Press the button to add yours.');
+  const counts = [entries.length + (entries.length === 1 ? ' player' : ' players')]
+    .concat(platforms.map(platform => [entries.filter(each => each.platform === platform).length, platform])
+      .filter(([count]) => count).map(([count, platform]) => count + ' ' + platform));
+  return texts.map((description, index) => ({
+    content: index === 0
+      ? '## 🎮 Player info\nPress **Add / update my info** to add your Activision ID, platform and Twitch. '
+        + 'Only you see the form, and you can change it any time.'
+      : '',
+    embeds: [{
+      description,
       color: 0x5865f2,
-      ...(index === 0 ? { footer: { text: entries.length + (entries.length === 1 ? ' player' : ' players') } } : {}),
-    })),
-  };
+      ...(index === texts.length - 1 ? { footer: { text: counts.join(' · ') } } : {}),
+    }],
+  }));
 }

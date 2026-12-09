@@ -110,14 +110,14 @@ To set it up, register an application at the [Twitch developer console](https://
 
 ## Player info
 
-`/playerinfo post`, run in a channel such as #player-info, posts a list of everyone's Activision ID, platform and Twitch with an **Add / update my info** button. Anyone can press it: a form opens (only they see it) asking for their Activision ID (`Name#1234567`), platform (PC, PlayStation or Xbox) and Twitch (optional), filled in with what they gave before. The list is grouped by platform and redrawn after every change.
+`/playerinfo post`, run in a channel such as #player-info, posts a list of everyone's Activision ID, platform and Twitch with an **Add / update my info** button. Anyone can press it: a form opens (only they see it) asking for their Activision ID (`Name#1234567`), platform (PC, PlayStation or Xbox) and Twitch (optional), filled in with what they gave before. The list is sorted A to Z, ends with how many players are on each platform, and is redrawn after every change.
 
 | Command | What it does |
 | --- | --- |
 | `/playerinfo post` | Posts the list here; if it was posted somewhere else, that one is removed |
 | `/playerinfo remove player:@name` | Takes someone off the list |
 
-The list holds about 60 players; past that it counts the rest. The bot needs View Channel, Send Messages and Embed Links there.
+Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
 
 ## Patch notes posts
 

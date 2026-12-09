@@ -10,7 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
-import { platforms, readForm, rosterMessage } from './playerinfo.mjs';
+import { platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -728,23 +728,52 @@ async function twitchSetup(interaction) {
 // Deletes a message, ignoring one that is already gone.
 // Player info: a message listing everyone's Activision ID, platform and Twitch, with a button that opens a form.
 // Anyone can fill in their own; /playerinfo is for leaders. The message's place is kept as 'channelId/messageId'.
+// The list's messages, in order; the last one carries the button, so it sits at the bottom of the channel.
 function playerPanel() {
   const button = new ButtonBuilder().setCustomId('player:edit').setLabel('Add / update my info').setEmoji('🎮').setStyle(ButtonStyle.Primary);
-  return { ...rosterMessage(store.players()), components: [new ActionRowBuilder().addComponents(button)] };
+  const messages = rosterMessages(store.players());
+  return messages.map((message, index) => ({
+    ...message,
+    components: index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button)] : [],
+  }));
 }
 
-// Redraws the list after a change. Runs one at a time so quick changes in a row cannot draw an older list last.
+// Where the list is: { channelId, messageIds }, or null before /playerinfo post.
+function panelPlace() {
+  const [channelId, ids] = store.setting('player_panel')?.split('/') ?? [];
+  return ids ? { channelId, messageIds: ids.split(',') } : null;
+}
+
+// Redraws the list after a change, adding messages when it outgrows them and removing ones it no longer needs.
+// Runs one at a time so quick changes in a row cannot draw an older list last.
 function refreshPlayerPanel() {
   return oneAtATime('player-panel', async () => {
-    const [channelId, messageId] = store.setting('player_panel')?.split('/') ?? [];
-    if (!messageId) return;
+    const place = panelPlace();
+    if (!place) return;
+    let channel;
     try {
-      const channel = await client.channels.fetch(channelId);
-      await channel.messages.edit(messageId, playerPanel());
+      channel = await client.channels.fetch(place.channelId);
     } catch (error) {
       if (!gone.has(error.code)) throw error;
-      console.error('The player info list was deleted. Post it again with /playerinfo post.');
+      return console.error('The player info channel was deleted. Post the list again with /playerinfo post.');
     }
+    const messages = playerPanel();
+    const ids = [];
+    for (const [index, message] of messages.entries()) {
+      const id = place.messageIds[index];
+      if (id) {
+        try {
+          await channel.messages.edit(id, message);
+          ids.push(id);
+          continue;
+        } catch (error) {
+          if (!gone.has(error.code)) throw error; // deleted by hand: post it again below
+        }
+      }
+      ids.push((await channel.send({ ...message, content: message.content || null })).id);
+    }
+    for (const id of place.messageIds.slice(messages.length)) await deleteMessage(channel.id, id);
+    store.saveSetting('player_panel', channel.id + '/' + ids.join(','));
   });
 }
 
@@ -791,11 +820,15 @@ async function playerInfo(interaction) {
   const missing = channel.permissionsFor(interaction.guild.members.me)
     ?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) ?? [];
   if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
-  const [oldChannel, oldMessage] = store.setting('player_panel')?.split('/') ?? [];
-  const sent = await channel.send(playerPanel());
-  store.saveSetting('player_panel', channel.id + '/' + sent.id);
-  if (oldMessage) await deleteMessage(oldChannel, oldMessage).catch(() => {});
-  return reply('Posted the player info list' + (oldMessage ? ' and removed the old one.' : '.'));
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const old = panelPlace();
+  await oneAtATime('player-panel', async () => {
+    const ids = [];
+    for (const message of playerPanel()) ids.push((await channel.send({ ...message, content: message.content || null })).id);
+    store.saveSetting('player_panel', channel.id + '/' + ids.join(','));
+    for (const id of old?.messageIds ?? []) await deleteMessage(old.channelId, id).catch(() => {});
+  });
+  return interaction.editReply('Posted the player info list' + (old ? ' and removed the old one.' : '.'));
 }
 
 async function deleteMessage(channelId, messageId) {

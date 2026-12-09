@@ -10,7 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
-import { copyMessages, departed, pickerMenus, platforms, readForm, rosterMessages } from './playerinfo.mjs';
+import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -1076,7 +1076,7 @@ async function copyPicker(interaction) {
   const entries = store.players();
   if (!entries.length) return interaction.reply({ content: 'Nobody is on the list yet.', flags: MessageFlags.Ephemeral });
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  // Each player's name in the server, under their Activision ID: the bot keeps no member list, so it asks Discord.
+  // Players are listed by their name in the server: the bot keeps no member list, so it asks Discord.
   const named = await members(member => member.nick ?? member.user.global_name ?? member.user.username)
     .catch(error => { console.error('Could not look up names for the copy list:', error.message); return new Map(); });
   const menus = pickerMenus(entries, Object.fromEntries(named));
@@ -1085,19 +1085,19 @@ async function copyPicker(interaction) {
     content: 'Whose info do you want to copy?',
     components: menus.map((options, index) => new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
       .setCustomId('player:pick:' + index)
-      .setPlaceholder(menus.length > 1 ? options[0].label + ' to ' + options.at(-1).label : 'Pick a player')
+      .setPlaceholder(menus.length > 1 ? 'Pick a player (' + (index + 1) + ' of ' + menus.length + ')' : 'Pick a player')
       .addOptions(options))),
   });
 }
 
-// One player's info, only to whoever asked: a line saying whose it is, then each piece as its own message, so
-// a phone's Copy Text (long-press a message) copies just that piece.
+// One player's block from the list, only to whoever asked, as a message of its own: on a phone, long-press it and
+// Copy Text copies just that player, ready to paste in #roster. Nothing else is in it, so nothing extra is copied.
 async function copyPlayer(interaction, userId) {
   const entry = store.player(userId);
   const quiet = { allowedMentions: { parse: [] }, flags: MessageFlags.Ephemeral | MessageFlags.SuppressEmbeds };
   if (!entry) return interaction.reply({ content: '<@' + userId + "> hasn't added their info yet.", ...quiet });
-  await interaction.reply({ content: '<@' + userId + "> · long-press a message below and pick **Copy Text**.", ...quiet });
-  for (const content of copyMessages(entry)) await interaction.followUp({ content, ...quiet });
+  const icons = Object.fromEntries(Object.entries(platformEmojis(true)).map(([platform, emoji]) => [platform, emoji.toString()]));
+  await interaction.reply({ content: playerBlock(entry, icons), ...quiet });
 }
 
 async function playerFormSent(interaction) {

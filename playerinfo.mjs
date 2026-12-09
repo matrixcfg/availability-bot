@@ -34,10 +34,7 @@ export function readForm({ activision, twitch, platform }) {
 export function rosterMessages(entries, icons = {}, size = 4000) {
   const blocks = [...entries]
     .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
-    // The mention starts with a left-to-right mark: a name in a right-to-left script (Arabic, Hebrew) would
-    // otherwise make Discord push that line to the right.
-    .map(each => ['\u200e<@' + each.userId + '>', '`' + each.activision + '`']
-      .concat(each.twitch ? ['https://www.twitch.tv/' + each.twitch] : [], [icons[each.platform] ?? each.platform]).join('\n'));
+    .map(each => playerBlock(each, icons));
   const texts = [];
   let text = '';
   for (const block of blocks) {
@@ -72,20 +69,26 @@ export function departed(entries, memberIds) {
   return entries.filter(each => !memberIds.has(each.userId));
 }
 
-// One player's info as separate plain messages, for phones: Discord's phone app cannot select text, and its
-// Copy Text takes a whole message (never an embed), so each piece gets a message of its own to copy.
-export function copyMessages(entry) {
-  return [entry.activision, entry.platform, ...(entry.twitch ? ['https://www.twitch.tv/' + entry.twitch] : [])];
+// One player's block, as in the list and #roster: mention, Activision ID, Twitch link, platform. Also sent on its
+// own as a message to copy, for phones: their Copy Text takes a whole message, and never an embed.
+export function playerBlock(entry, icons = {}) {
+  // The mention starts with a left-to-right mark: a name in a right-to-left script (Arabic, Hebrew) would
+  // otherwise make Discord push that line to the right.
+  return ['‎<@' + entry.userId + '>', '`' + entry.activision + '`']
+    .concat(entry.twitch ? ['https://www.twitch.tv/' + entry.twitch] : [], [icons[entry.platform] ?? entry.platform]).join('\n');
 }
 
-// The pick lists for the copy button: menus of at most 25 players (Discord's limit), A to Z by Activision ID,
-// at most `menus` of them. Each option is { label: Activision ID, value: user ID, description: their name }.
-// names maps a user ID to their name in the server. null when the list is too long for that many menus.
+// The pick lists for the copy button: menus of at most 25 players (Discord's limit), at most `menus` of them.
+// Each player is shown by their name in the server, A to Z, with their Activision ID under it: { label, value: user
+// ID, description }. names maps a user ID to that name; without one, the Activision ID is the label.
+// null when the list is too long for that many menus.
 export function pickerMenus(entries, names = {}, menus = 5) {
   if (entries.length > menus * 25) return null;
-  const options = [...entries]
-    .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
-    .map(each => ({ label: each.activision.slice(0, 100), value: each.userId, ...(names[each.userId] ? { description: names[each.userId].slice(0, 100) } : {}) }));
+  const options = entries
+    .map(each => names[each.userId]
+      ? { label: names[each.userId].slice(0, 100), value: each.userId, description: each.activision.slice(0, 100) }
+      : { label: each.activision.slice(0, 100), value: each.userId })
+    .sort((a, b) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
   const chunks = [];
   for (let i = 0; i < options.length; i += 25) chunks.push(options.slice(i, i + 25));
   return chunks;

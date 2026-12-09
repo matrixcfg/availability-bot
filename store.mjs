@@ -62,9 +62,16 @@ export function openStore(file) {
     shown TEXT,                    -- the title and game it shows
     offline_since INTEGER          -- when the stream went missing, in ms since 1970
   )`);
-  const twitchColumns = 'user_id AS userId, login, name, avatar, message_id AS messageId, stream_id AS streamId, shown, offline_since AS offlineSince';
+  // 1 for a channel that came from player info, so it goes again when no player gives it; 0 for one added by /twitch.
+  if (!db.prepare('PRAGMA table_info(twitch_streamer)').all().some(column => column.name === 'synced')) {
+    db.exec('ALTER TABLE twitch_streamer ADD COLUMN synced INTEGER NOT NULL DEFAULT 0');
+  }
+  const twitchColumns = 'user_id AS userId, login, name, avatar, message_id AS messageId, stream_id AS streamId, shown, offline_since AS offlineSince, synced';
   const getStreamers = db.prepare('SELECT ' + twitchColumns + ' FROM twitch_streamer ORDER BY login');
-  const addStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar) VALUES (?, ?, ?, ?)
+  const addStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, 0)
+    ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar, synced = 0`);
+  // From player info: a channel already on the list keeps how it got there.
+  const syncStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar`);
   const setLive = db.prepare('UPDATE twitch_streamer SET message_id = ?, stream_id = ?, shown = ?, offline_since = ? WHERE user_id = ?');
   const dropStreamer = db.prepare('DELETE FROM twitch_streamer WHERE user_id = ?');
@@ -140,9 +147,12 @@ export function openStore(file) {
     nudgeDms: (channelId, monday, kind) => new Set(getDms.all(channelId, monday, kind).map(row => row.userId)),
     saveNudgeDm: (channelId, monday, kind, userId) => { saveDm.run(channelId, monday, kind, userId); },
     // [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince }], by login
-    streamers: () => getStreamers.all().map(row => ({ ...row })),
+    // synced is true for a channel that came from player info
+    streamers: () => getStreamers.all().map(row => ({ ...row, synced: row.synced === 1 })),
     // Adds a channel, or updates its login, name and picture if it is already there.
     addStreamer: ({ userId, login, name, avatar = null }) => { addStreamer.run(userId, login, name, avatar); },
+    // The same, for a channel from player info
+    syncStreamer: ({ userId, login, name, avatar = null }) => { syncStreamer.run(userId, login, name, avatar); },
     setLive: (userId, { messageId = null, streamId = null, shown = null, offlineSince = null }) => {
       setLive.run(messageId, streamId, shown, offlineSince, userId);
     },

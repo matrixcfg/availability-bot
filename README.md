@@ -104,6 +104,8 @@ Leaders choose who is on the list:
 | `/twitch remove channel:jflair_wo0` | Stops posting for them, and takes down their live post if there is one |
 | `/twitch list` | Shows the list, marking who is live |
 
+The Twitch channels players give in player info are added to the list on their own, within 5 minutes (straight away when they save the form), and come off again when the player takes their Twitch off or leaves the server; `/twitch list` marks them "from player info". A channel added with `/twitch add` stays until `/twitch remove`. The list holds up to 100 channels.
+
 A stream that drops and comes back within 3 minutes keeps its post. A post deleted by hand stays gone until that streamer's next stream. Each post pings `TWITCH_ROLE` if it is set, and nobody otherwise.
 
 To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. The bot needs View Channel, Send Messages and Embed Links in the posts channel.

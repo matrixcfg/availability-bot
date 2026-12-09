@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { liveMessage, offlineGrace, planLive, previewRefresh, readLogin, shownKey, twitchApi } from './twitch.mjs';
+import { planSync, liveMessage, offlineGrace, planLive, previewRefresh, readLogin, shownKey, twitchApi } from './twitch.mjs';
 
 const stream = (userId, id = 's1', title = 'Ranked', game = 'Rainbow Six Siege') =>
   ({ id, user_id: userId, title, game_name: game, started_at: '2026-12-06T23:00:00Z', thumbnail_url: 'https://x/live_{width}x{height}.jpg' });
@@ -68,4 +68,16 @@ test('the API gets an app token, and a new one when it expires', async () => {
   assert.equal((await api.streams(['1']))[0].token, 'Bearer t2');
   assert.deepEqual(await api.streams([]), []);
   assert.equal(calls.filter(url => url.startsWith('https://id.twitch.tv')).length, 2);
+});
+
+test('planSync adds the players\' channels and drops synced ones nobody gives any more', () => {
+  const streamers = [
+    { userId: '1', login: 'jflair_wo0', synced: false },
+    { userId: '2', login: 'goose_xinc', synced: true },
+    { userId: '3', login: 'old_one', synced: true },
+    { userId: '4', login: 'manual', synced: false },
+  ];
+  const plan = planSync(streamers, ['jflair_wo0', 'Goose_xINC', 'kunasaur', 'kunasaur']);
+  assert.deepEqual(plan.add, ['kunasaur']);
+  assert.deepEqual(plan.drop.map(each => each.login), ['old_one']);
 });

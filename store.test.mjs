@@ -66,8 +66,8 @@ test('Twitch channels keep their live post until it is cleared, and re-adding on
   store.setLive('1', { messageId: 'm', streamId: 's', shown: 'Ranked\nR6' });
   store.addStreamer({ userId: '1', login: 'jflair_wo0', name: 'JFLAiR_', avatar: 'b.png' });
   assert.deepEqual(store.streamers(), [
-    { userId: '1', login: 'jflair_wo0', name: 'JFLAiR_', avatar: 'b.png', messageId: 'm', streamId: 's', shown: 'Ranked\nR6', offlineSince: null },
-    { userId: '9', login: 'matrixcfg', name: 'matrixcfg', avatar: null, messageId: null, streamId: null, shown: null, offlineSince: null },
+    { userId: '1', login: 'jflair_wo0', name: 'JFLAiR_', avatar: 'b.png', messageId: 'm', streamId: 's', shown: 'Ranked\nR6', offlineSince: null, synced: false },
+    { userId: '9', login: 'matrixcfg', name: 'matrixcfg', avatar: null, messageId: null, streamId: null, shown: null, offlineSince: null, synced: false },
   ]);
   store.setLive('1', { streamId: 's' });
   assert.equal(store.streamers()[0].messageId, null);
@@ -121,4 +121,14 @@ test('liveLineups lists the lineups whose followers are still to be cleared', ()
   assert.deepEqual(store.liveLineups(), ['t1']);
   store.done('t1');
   assert.deepEqual(store.liveLineups(), []);
+});
+
+test('a channel from player info is marked synced, unless /twitch added it first; /twitch add makes it stay', () => {
+  const store = openStore(':memory:');
+  store.addStreamer({ userId: '1', login: 'jflair_wo0', name: 'JFLAiR' });
+  store.syncStreamer({ userId: '1', login: 'jflair_wo0', name: 'JFLAiR' });
+  store.syncStreamer({ userId: '2', login: 'goose_xinc', name: 'Goose' });
+  assert.deepEqual(store.streamers().map(each => [each.login, each.synced]), [['goose_xinc', true], ['jflair_wo0', false]]);
+  store.addStreamer({ userId: '2', login: 'goose_xinc', name: 'Goose' });
+  assert.equal(store.streamers()[0].synced, false);
 });

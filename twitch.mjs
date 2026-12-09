@@ -97,3 +97,15 @@ export function liveMessage(streamer, stream, now = Date.now()) {
 }
 
 const escapeMarkdown = text => text.replace(/[\\*_~`|>]/g, '\\$&');
+
+// Keeping the list in step with player info. streamers: as stored, each with login and synced; logins: the Twitch
+// logins players gave. Returns { add, drop }: the logins to look up and add, and the synced streamers no player
+// gives any more (a channel added with /twitch is never dropped here).
+export function planSync(streamers, logins) {
+  const wanted = new Set(logins.map(login => login.toLowerCase()));
+  const listed = new Set(streamers.map(each => each.login.toLowerCase()));
+  return {
+    add: [...wanted].filter(login => !listed.has(login)).sort(),
+    drop: streamers.filter(each => each.synced && !wanted.has(each.login.toLowerCase())),
+  };
+}

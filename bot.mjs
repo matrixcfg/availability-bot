@@ -11,7 +11,7 @@ import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLi
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { departed, platforms, readForm, rosterMessages } from './playerinfo.mjs';
-import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
+import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
   addDays, comingWeek, heading, mondayOf, nudgeDue, rotation, today, weekDays, weekText,
@@ -702,7 +702,8 @@ async function twitchSetup(interaction) {
   const streamers = store.streamers();
   if (sub === 'list') {
     if (!streamers.length) return reply('No Twitch channels yet. Add one with `/twitch add`.');
-    const lines = streamers.map(each => '- [' + each.name + '](<https://www.twitch.tv/' + each.login + '>)' + (each.messageId ? ' 🔴 live' : ''));
+    const lines = streamers.map(each => '- [' + each.name + '](<https://www.twitch.tv/' + each.login + '>)'
+      + (each.synced ? ' · from player info' : '') + (each.messageId ? ' 🔴 live' : ''));
     const where = TWITCH_CHANNEL_ID ? 'Go-live posts go in <#' + TWITCH_CHANNEL_ID + '>:' : 'Go-live posts are off until TWITCH_CHANNEL_ID is set:';
     return reply(where + '\n' + lines.join('\n'));
   }
@@ -718,7 +719,7 @@ async function twitchSetup(interaction) {
   if (!twitch || !TWITCH_CHANNEL_ID) {
     return reply('Twitch posts are not set up: TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET and TWITCH_CHANNEL_ID need setting where the bot runs.');
   }
-  if (streamers.length >= 25) return reply('The list is full (25 channels). Remove someone first.');
+  if (streamers.length >= 100) return reply('The list is full (100 channels). Remove someone first.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const [user] = await twitch.users([login]);
   if (!user) return interaction.editReply('There is no Twitch channel called **' + login + '**.');
@@ -770,6 +771,7 @@ function panelPlace() {
 // Redraws the list after a change, adding messages when it outgrows them and removing ones it no longer needs.
 // Runs one at a time so quick changes in a row cannot draw an older list last.
 function refreshPlayerPanel() {
+  syncTwitch().catch(error => console.error('Twitch sync failed:', error.message));
   return oneAtATime('player-panel', async () => {
     const place = panelPlace();
     if (!place) return;
@@ -913,6 +915,31 @@ async function playerInfo(interaction) {
     for (const id of old?.messageIds ?? []) await deleteMessage(old.channelId, id).catch(() => {});
   });
   return interaction.editReply('Posted the player info list' + (old ? ' and removed the old one.' : '.'));
+}
+
+// Keeps the go-live list in step with player info: each Twitch channel a player gives is added, and one that came
+// from player info goes when no player gives it any more (with its live post). Channels added with /twitch stay.
+// Runs with the 5-minute checks and after each player info change.
+const unknownLogins = new Set(); // logins Twitch has no channel for, so they are looked up once, not every check
+function syncTwitch() {
+  return oneAtATime('twitch-sync', async () => {
+    if (!twitch || !TWITCH_CHANNEL_ID) return;
+    const logins = store.players().map(each => each.twitch).filter(Boolean);
+    const { add, drop } = planSync(store.streamers(), logins);
+    for (const streamer of drop) {
+      if (streamer.messageId) await deleteMessage(TWITCH_CHANNEL_ID, streamer.messageId);
+      store.dropStreamer(streamer.userId);
+      console.log('Twitch: removed ' + streamer.name + ' (no longer in player info).');
+    }
+    const lookup = add.filter(login => !unknownLogins.has(login)).slice(0, 100 - store.streamers().length);
+    if (!lookup.length) return;
+    const found = await twitch.users(lookup);
+    for (const user of found) {
+      store.syncStreamer({ userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
+      console.log('Twitch: added ' + user.display_name + ' from player info.');
+    }
+    for (const login of lookup) if (!found.some(user => user.login === login)) unknownLogins.add(login);
+  });
 }
 
 async function deleteMessage(channelId, messageId) {
@@ -1087,6 +1114,7 @@ client.once(Events.ClientReady, async ready => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));
+      await syncTwitch().catch(error => console.error('Twitch sync failed:', error.message));
     };
     check();
     setInterval(check, 5 * 60000);

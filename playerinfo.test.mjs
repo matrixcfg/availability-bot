@@ -27,55 +27,58 @@ test('rosterMessages gives each player a block, A to Z, with the counts at the b
     { userId: '3', activision: 'Buhtplug#2034088', platform: 'Xbox', twitch: null },
     { userId: '4', activision: 'JFLAiR#5349069', platform: 'PC', twitch: null },
   ]);
-  assert.equal(messages.length, 1);
+  assert.equal(messages.length, 2);
   assert.match(messages[0].content, /Player info/);
-  assert.equal(messages[0].embeds[0].description, [
-    '<@3>',
+  assert.deepEqual(messages[0].embeds, []);
+  assert.equal(messages[1].content, '');
+  assert.equal(messages[1].embeds[0].description, [
+    '\u200e<@3>',
     '`Buhtplug#2034088`',
     'Xbox',
     '',
-    '<@1>',
+    '\u200e<@1>',
     '`Goose_xINC#4921188`',
     'https://www.twitch.tv/goose_xinc',
     'PC',
     '',
-    '<@4>',
+    '\u200e<@4>',
     '`JFLAiR#5349069`',
     'PC',
     '',
-    '<@2>',
+    '\u200e<@2>',
     '`yuki#3686092`',
     'https://www.twitch.tv/kunasaur',
     'PlayStation',
   ].join('\n'));
-  assert.equal(messages[0].embeds[0].footer.text, '4 players · 2 PC · 1 PlayStation · 1 Xbox');
+  assert.equal(messages[1].embeds[0].footer.text, '4 players · 2 PC · 1 PlayStation · 1 Xbox');
 });
 
 test('rosterMessages carries a long list on into more messages, never splitting a player', () => {
   const many = Array.from({ length: 150 }, (_, i) => ({ userId: String(1e17 + i), activision: 'Player' + String(i).padStart(3, '0') + '#1234567', platform: i < 100 ? 'PC' : 'Xbox', twitch: 'player' + i }));
-  const messages = rosterMessages(many);
+  const [heading, ...messages] = rosterMessages(many);
+  assert.match(heading.content, /Player info/);
   assert.ok(messages.length > 2);
   assert.ok(messages.every(message => message.embeds[0].description.length <= 4000));
-  assert.equal(messages.filter(message => message.content).length, 1);
+  assert.equal(messages.filter(message => message.content).length, 0);
   assert.equal(messages.filter(message => message.embeds[0].footer).length, 1);
   assert.equal(messages.at(-1).embeds[0].footer.text, '150 players · 100 PC · 50 Xbox');
   const text = messages.map(message => message.embeds[0].description).join('\n\n');
-  assert.equal(text.split('\n').filter(line => line.startsWith('<@')).length, 150);
-  for (const message of messages) assert.match(message.embeds[0].description, /^<@/);
+  assert.equal(text.split('\n').filter(line => line.startsWith('\u200e<@')).length, 150);
+  for (const message of messages) assert.match(message.embeds[0].description, /^\u200e<@/);
 });
 
 test('rosterMessages shows a platform emoji in place of the name where there is one', () => {
-  const [message] = rosterMessages([
+  const [, message] = rosterMessages([
     { userId: '1', activision: 'a#1234', platform: 'PC', twitch: null },
     { userId: '2', activision: 'b#1234', platform: 'Xbox', twitch: null },
   ], { PC: '<:pc:1580038287102443631>' });
-  assert.equal(message.embeds[0].description, '<@1>\n`a#1234`\n<:pc:1580038287102443631>\n\n<@2>\n`b#1234`\nXbox');
+  assert.equal(message.embeds[0].description, '\u200e<@1>\n`a#1234`\n<:pc:1580038287102443631>\n\n\u200e<@2>\n`b#1234`\nXbox');
   assert.equal(message.embeds[0].footer.text, '2 players · 1 PC · 1 Xbox');
 });
 
 test('rosterMessages with nobody says so', () => {
-  assert.match(rosterMessages([])[0].embeds[0].description, /Nobody yet/);
-  assert.equal(rosterMessages([])[0].embeds[0].footer.text, '0 players');
+  assert.match(rosterMessages([])[1].embeds[0].description, /Nobody yet/);
+  assert.equal(rosterMessages([])[1].embeds[0].footer.text, '0 players');
 });
 
 test('departed picks out the players no longer in the server', () => {

@@ -730,7 +730,7 @@ async function twitchSetup(interaction) {
 // Deletes a message, ignoring one that is already gone.
 // Player info: a message listing everyone's Activision ID, platform and Twitch, with a button that opens a form.
 // Anyone can fill in their own; /playerinfo is for leaders. The message's place is kept as 'channelId/messageId'.
-// The list's messages, in order; the last one carries the button, so it sits at the bottom of the channel.
+// The list's messages, in order: the heading and the last one carry the button, so it is above and below the list.
 // The server emojis named pc, playstation and xbox, shown in place of the platform names: { PC: GuildEmoji }.
 // Looked up each time, so an emoji added or renamed later is picked up without a restart; cached skips the lookup
 // and returns the result straight away, from what the bot already knows.
@@ -756,7 +756,7 @@ async function playerPanel() {
   const messages = rosterMessages(store.players(), icons);
   return messages.map((message, index) => ({
     ...message,
-    components: index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button)] : [],
+    components: index === 0 || index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button)] : [],
   }));
 }
 

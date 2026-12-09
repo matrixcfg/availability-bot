@@ -28,12 +28,15 @@ export function readForm({ activision, twitch, platform }) {
 // copied and pasted whole. Sorted A to Z by Activision ID. icons maps a platform to the server emoji shown in place
 // of its name, such as { PC: '<:pc:123>' }; a platform without one is shown as text.
 // Returns the messages to post, in order, each one embed of at most `size` characters, so the list never runs out
-// of room: it carries on in another message. The first one carries the heading; the last, the counts.
+// of room: it carries on in another message. Before them comes the heading, as a message of its own; the last one
+// carries the counts.
 // entries: [{ userId, activision, platform, twitch }]
 export function rosterMessages(entries, icons = {}, size = 4000) {
   const blocks = [...entries]
     .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
-    .map(each => ['<@' + each.userId + '>', '`' + each.activision + '`']
+    // The mention starts with a left-to-right mark: a name in a right-to-left script (Arabic, Hebrew) would
+    // otherwise make Discord push that line to the right.
+    .map(each => ['\u200e<@' + each.userId + '>', '`' + each.activision + '`']
       .concat(each.twitch ? ['https://www.twitch.tv/' + each.twitch] : [], [icons[each.platform] ?? each.platform]).join('\n'));
   const texts = [];
   let text = '';
@@ -48,17 +51,20 @@ export function rosterMessages(entries, icons = {}, size = 4000) {
   const counts = [entries.length + (entries.length === 1 ? ' player' : ' players')]
     .concat(platforms.map(platform => [entries.filter(each => each.platform === platform).length, platform])
       .filter(([count]) => count).map(([count, platform]) => count + ' ' + platform));
-  return texts.map((description, index) => ({
-    content: index === 0
-      ? '## 🎮 Player info\nPress **Add / update my info** to add your Activision ID, platform and Twitch. '
-        + 'Only you see the form, and you can change it any time.'
-      : '',
+  // The heading is a message of its own, so its button sits above the list; bot.mjs puts one under the list too.
+  const heading = {
+    content: '## 🎮 Player info\nPress **Add / update my info** to add your Activision ID, platform and Twitch. '
+      + 'Only you see the form, and you can change it any time.',
+    embeds: [],
+  };
+  return [heading, ...texts.map((description, index) => ({
+    content: '',
     embeds: [{
       description,
       color: 0x5865f2,
       ...(index === texts.length - 1 ? { footer: { text: counts.join(' · ') } } : {}),
     }],
-  }));
+  }))];
 }
 
 // The entries whose member is not among memberIds (a Set): people who have left the server.

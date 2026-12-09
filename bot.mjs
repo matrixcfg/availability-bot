@@ -3,7 +3,7 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { addPlayer, addSub, newLineup, openSpots, removeLeavers, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -474,7 +474,8 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
       return ids;
     };
     const out = await who(6);
-    const players = [...await who(index)].filter(id => !out.has(id));
+    const here = await memberIds();
+    const players = [...await who(index)].filter(id => !out.has(id) && here.has(id)); // not people who have left
     const { lineup, subs } = pickLineup(players, teamSizes[size], randomInt);
     return {
       picked: [...lineup, ...subs],
@@ -821,10 +822,8 @@ function playerForm(saved, emojis = {}, forUser = null) {
   );
 }
 
-// Takes people who have left the server off the list. Run with the other checks every 5 minutes.
-async function dropLeavers() {
-  const players = store.players();
-  if (!players.length) return;
+// The IDs of everyone in the server, as a Set.
+async function memberIds() {
   const here = new Set();
   let after = '0';
   for (;;) {
@@ -833,7 +832,33 @@ async function dropLeavers() {
     if (page.length < 1000) break;
     after = page.at(-1).user.id;
   }
-  if (!here.size) return; // never empty the list on a bad answer
+  if (!here.size) throw new Error('Discord listed no members.'); // never treat everyone as gone on a bad answer
+  return here;
+}
+
+// Takes people who have left the server off the player info list and the lineups of games still to come
+// (a starter's spot goes to the first sub). Run with the other checks every 5 minutes.
+async function dropLeavers() {
+  const players = store.players();
+  const threads = store.liveLineups();
+  if (!players.length && !threads.length) return;
+  const here = await memberIds();
+  for (const threadId of threads) {
+    const saved = store.lineup(threadId);
+    const result = saved && removeLeavers(saved, here);
+    if (!result) continue;
+    const updated = { ...saved, ...result.lineup };
+    store.saveLineup(threadId, updated);
+    try {
+      const thread = await client.channels.fetch(threadId);
+      const starter = await thread.messages.fetch(threadId);
+      await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
+      await thread.send({ content: result.note, allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping } });
+      console.log('Lineup ' + thread.name + ': took out players who left the server.');
+    } catch (error) {
+      if (!gone.has(error.code)) throw error;
+    }
+  }
   const leavers = departed(players, here);
   for (const each of leavers) {
     store.dropPlayer(each.userId);
@@ -1061,7 +1086,7 @@ client.once(Events.ClientReady, async ready => {
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
-      await dropLeavers().catch(error => console.error('Player info check failed:', error));
+      await dropLeavers().catch(error => console.error('Leaver check failed:', error));
     };
     check();
     setInterval(check, 5 * 60000);

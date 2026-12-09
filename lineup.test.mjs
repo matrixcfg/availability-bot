@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { removeLeavers, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -46,4 +46,21 @@ test('adding a sub puts them at the end of the subs, and a starter gives their s
   assert.deepEqual(addSub({ spots: ['a', 'b'], subs: [] }, 'b'),
     { lineup: { spots: ['a', null], subs: ['b'] }, note: '<@b> moves to the subs. Spot 2 is open.', ping: [] });
   assert.throws(() => addSub({ spots: ['a'], subs: ['s'] }, 's'), /already a sub/);
+});
+
+test('removeLeavers takes out people who left, moving subs up', () => {
+  const lineup = { spots: ['a', 'b', 'c'], subs: ['d', 'e'], head: 'h', foot: 'f', quiet: false };
+  const result = removeLeavers(lineup, new Set(['a', 'c', 'e']));
+  assert.deepEqual(result.lineup.spots, ['a', 'e', 'c']);
+  assert.deepEqual(result.lineup.subs, []);
+  assert.equal(result.note, '<@b> left the server. <@e> moves up to spot 2. <@d> left the server and is off the subs.');
+  assert.deepEqual(result.ping, ['e']);
+  assert.equal(removeLeavers(lineup, new Set(['a', 'b', 'c', 'd', 'e'])), null);
+});
+
+test('removeLeavers leaves a spot open when no sub is left', () => {
+  const result = removeLeavers({ spots: ['a', 'b'], subs: [] }, new Set(['a']));
+  assert.deepEqual(result.lineup.spots, ['a', null]);
+  assert.equal(result.note, '<@b> left the server. Spot 2 is open.');
+  assert.deepEqual(result.ping, []);
 });

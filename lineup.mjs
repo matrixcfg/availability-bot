@@ -76,3 +76,21 @@ export function swapPlayers(lineup, out, into) {
     ping: [into],
   };
 }
+
+// Takes out everyone not among memberIds (a Set): people who left the server. Each starter's spot goes to the first
+// sub still here, or is left open. null when nobody in it has left.
+export function removeLeavers(lineup, memberIds) {
+  const leavers = [...lineup.spots, ...lineup.subs].filter(id => id !== null && !memberIds.has(id));
+  if (!leavers.length) return null;
+  let current = { ...lineup, subs: lineup.subs.filter(id => memberIds.has(id)) };
+  const notes = [];
+  const ping = [];
+  for (const id of leavers) {
+    if (!current.spots.includes(id)) { notes.push(mention(id) + ' is off the subs.'); continue; }
+    const result = removePlayer(current, id);
+    current = result.lineup;
+    notes.push(result.note);
+    ping.push(...result.ping);
+  }
+  return { lineup: current, note: notes.join(' ').replaceAll(' is out.', ' left the server.').replaceAll(' is off the subs.', ' left the server and is off the subs.'), ping };
+}

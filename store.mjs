@@ -99,6 +99,7 @@ export function openStore(file) {
   const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet) VALUES (?, ?, ?, ?, ?, ?)');
   const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet FROM lineup WHERE thread_id = ?');
   const dropLineup = db.prepare('DELETE FROM lineup WHERE thread_id = ?');
+  const liveLineups = db.prepare('SELECT lineup.thread_id AS threadId FROM lineup JOIN unfollow ON unfollow.thread_id = lineup.thread_id');
   const add = db.prepare('INSERT OR REPLACE INTO unfollow (thread_id, due, tries) VALUES (?, ?, 0)');
   const due = db.prepare('SELECT thread_id AS threadId, tries FROM unfollow WHERE due <= ? ORDER BY due');
   const done = db.prepare('DELETE FROM unfollow WHERE thread_id = ?');
@@ -119,6 +120,8 @@ export function openStore(file) {
         : null;
     },
     dropLineup: threadId => { dropLineup.run(threadId); },
+    // The thread IDs of lineups whose game has not finished yet (their followers are still to be cleared)
+    liveLineups: () => liveLineups.all().map(row => row.threadId),
     // monday is a date string such as '2026-12-07'.
     saveWeek: (channelId, monday, messageIds) => { saveWeek.run(channelId, monday, JSON.stringify(messageIds)); },
     // [{ monday, messageIds }], oldest first

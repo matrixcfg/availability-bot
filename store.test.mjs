@@ -111,3 +111,14 @@ test('player info is saved, replaced and removed', () => {
   store.saveSetting('panel', 'a/b');
   assert.equal(store.setting('panel'), 'a/b');
 });
+
+test('liveLineups lists the lineups whose followers are still to be cleared', () => {
+  const store = openStore(':memory:');
+  const lineup = { spots: ['a'], subs: [], head: 'h', foot: 'f' };
+  store.saveLineup('t1', lineup);
+  store.saveLineup('t2', lineup);
+  store.add('t1', 1000);
+  assert.deepEqual(store.liveLineups(), ['t1']);
+  store.done('t1');
+  assert.deepEqual(store.liveLineups(), []);
+});

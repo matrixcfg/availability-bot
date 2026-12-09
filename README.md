@@ -122,6 +122,8 @@ To set it up, register an application at the [Twitch developer console](https://
 
 `/playerinfo post`, run in a channel such as #player-info, posts a list of everyone's Activision ID, platform and Twitch with an **Add / update my info** button. Anyone can press it: a form opens (only they see it) asking for their Activision ID (`Name#1234567`), platform (PC, PlayStation or Xbox) and Twitch (optional), filled in with what they gave before. The list is sorted A to Z, ends with how many players are on each platform, and is redrawn after every change.
 
+Discord's phone app can't select text, and its **Copy Text** copies a whole message and never an embed, so the list can't be copied from on a phone. Two ways round it, both open to everyone, both answering only to whoever asked: the **Copy someone's info** button next to **Add / update my info** gives a pick list of everyone on the list (by Activision ID, with their server name), and **Player info** under **Apps**, when you long-press (or right-click) a person or one of their messages, does the same for that person. Either way the bot sends their Activision ID, platform and Twitch link as separate messages, so long-press → **Copy Text** copies just that one.
+
 | Command | What it does |
 | --- | --- |
 | `/playerinfo post` | Posts the list here; if it was posted somewhere else, that one is removed |

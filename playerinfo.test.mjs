@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { departed, readActivision, readForm, rosterMessages } from './playerinfo.mjs';
+import { copyMessages, departed, pickerMenus, readActivision, readForm, rosterMessages } from './playerinfo.mjs';
 
 test('readActivision takes name#number and tidies spaces round the #', () => {
   assert.equal(readActivision(' Goose_xINC#4921188 '), 'Goose_xINC#4921188');
@@ -85,4 +85,19 @@ test('departed picks out the players no longer in the server', () => {
   const entries = [{ userId: '1' }, { userId: '2' }, { userId: '3' }];
   assert.deepEqual(departed(entries, new Set(['1', '3', '9'])), [{ userId: '2' }]);
   assert.deepEqual(departed(entries, new Set(['1', '2', '3'])), []);
+});
+
+test('copyMessages gives each piece as its own message, Twitch only when there is one', () => {
+  assert.deepEqual(copyMessages({ activision: 'Goose#123', platform: 'PC', twitch: 'goose' }), ['Goose#123', 'PC', 'https://www.twitch.tv/goose']);
+  assert.deepEqual(copyMessages({ activision: 'Goose#123', platform: 'Xbox', twitch: null }), ['Goose#123', 'Xbox']);
+});
+
+test('pickerMenus sorts A to Z and splits into menus of 25, or gives up past the limit', () => {
+  const entries = Array.from({ length: 30 }, (_, i) => ({ userId: 'u' + i, activision: 'P' + String(29 - i).padStart(2, '0') + '#1' }));
+  const menus = pickerMenus(entries, { u29: 'Goose' });
+  assert.deepEqual(menus.map(each => each.length), [25, 5]);
+  assert.deepEqual(menus[0][0], { label: 'P00#1', value: 'u29', description: 'Goose' });
+  assert.equal(menus[0][1].description, undefined);
+  assert.equal(pickerMenus(entries, {}, 1), null);
+  assert.deepEqual(pickerMenus([]), []);
 });

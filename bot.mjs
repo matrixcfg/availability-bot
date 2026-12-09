@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
+  ActionRowBuilder, ApplicationCommandType, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, ContextMenuCommandBuilder, Events, GatewayIntentBits,
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
@@ -10,7 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
-import { departed, platforms, readForm, rosterMessages } from './playerinfo.mjs';
+import { copyMessages, departed, pickerMenus, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -139,6 +139,11 @@ const playerInfoCommand = new SlashCommandBuilder()
     .addUserOption(option => option.setName('player').setDescription('Whose info to change').setRequired(true)))
   .addSubcommand(sub => sub.setName('remove').setDescription("Take someone's info off the list")
     .addUserOption(option => option.setName('player').setDescription('Whose info to remove').setRequired(true)));
+
+// Long-press (or right-click) a person or their message, then Apps: their player info, one piece per message, so
+// it can be copied on a phone. For everyone, like the list itself.
+const playerInfoUserCommand = new ContextMenuCommandBuilder().setName('Player info').setType(ApplicationCommandType.User);
+const playerInfoMessageCommand = new ContextMenuCommandBuilder().setName('Player info').setType(ApplicationCommandType.Message);
 
 const needed = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
@@ -906,10 +911,11 @@ async function playerPanel() {
   const emojis = await platformEmojis().catch(() => ({}));
   const icons = Object.fromEntries(Object.entries(emojis).map(([platform, emoji]) => [platform, emoji.toString()]));
   const button = new ButtonBuilder().setCustomId('player:edit').setLabel('Add / update my info').setEmoji('🎮').setStyle(ButtonStyle.Primary);
+  const copy = new ButtonBuilder().setCustomId('player:copy').setLabel("Copy someone's info").setEmoji('📋').setStyle(ButtonStyle.Secondary);
   const messages = rosterMessages(store.players(), icons);
   return messages.map((message, index) => ({
     ...message,
-    components: index === 0 || index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button)] : [],
+    components: index === 0 || index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button, copy)] : [],
   }));
 }
 
@@ -1031,12 +1037,12 @@ async function takeOut(thread, change) {
 }
 
 // Everyone in the server: a Map of member ID to their role IDs.
-async function members() {
+async function members(pick = member => member.roles) {
   const here = new Map();
   let after = '0';
   for (;;) {
     const page = await client.rest.get(Routes.guildMembers(DISCORD_GUILD_ID), { query: new URLSearchParams({ limit: '1000', after }) });
-    for (const member of page) here.set(member.user.id, member.roles);
+    for (const member of page) here.set(member.user.id, pick(member));
     if (page.length < 1000) break;
     after = page.at(-1).user.id;
   }
@@ -1063,6 +1069,35 @@ async function dropLeavers() {
     console.log('Player info: took ' + each.activision + ' off the list (left the server).');
   }
   if (leavers.length) await refreshPlayerPanel();
+}
+
+// The copy button: pick lists of everyone on the list. Picking someone sends their info to copy (copyPlayer).
+async function copyPicker(interaction) {
+  const entries = store.players();
+  if (!entries.length) return interaction.reply({ content: 'Nobody is on the list yet.', flags: MessageFlags.Ephemeral });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // Each player's name in the server, under their Activision ID: the bot keeps no member list, so it asks Discord.
+  const named = await members(member => member.nick ?? member.user.global_name ?? member.user.username)
+    .catch(error => { console.error('Could not look up names for the copy list:', error.message); return new Map(); });
+  const menus = pickerMenus(entries, Object.fromEntries(named));
+  if (!menus) return interaction.editReply('The list is too long to pick from. Long-press the person instead, then Apps → **Player info**.');
+  await interaction.editReply({
+    content: 'Whose info do you want to copy?',
+    components: menus.map((options, index) => new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId('player:pick:' + index)
+      .setPlaceholder(menus.length > 1 ? options[0].label + ' to ' + options.at(-1).label : 'Pick a player')
+      .addOptions(options))),
+  });
+}
+
+// One player's info, only to whoever asked: a line saying whose it is, then each piece as its own message, so
+// a phone's Copy Text (long-press a message) copies just that piece.
+async function copyPlayer(interaction, userId) {
+  const entry = store.player(userId);
+  const quiet = { allowedMentions: { parse: [] }, flags: MessageFlags.Ephemeral | MessageFlags.SuppressEmbeds };
+  if (!entry) return interaction.reply({ content: '<@' + userId + "> hasn't added their info yet.", ...quiet });
+  await interaction.reply({ content: '<@' + userId + "> · long-press a message below and pick **Copy Text**.", ...quiet });
+  for (const content of copyMessages(entry)) await interaction.followUp({ content, ...quiet });
 }
 
 async function playerFormSent(interaction) {
@@ -1277,6 +1312,15 @@ client.on(Events.InteractionCreate, interaction => {
     label = 'Player info button';
     // The emojis from the cache: the form has to open within 3 seconds, so no lookup first.
     run = () => interaction.showModal(playerForm(store.player(interaction.user.id), platformEmojis(true)));
+  } else if (interaction.isButton() && interaction.customId === 'player:copy') {
+    label = 'Player info copy button';
+    run = () => copyPicker(interaction);
+  } else if (interaction.isStringSelectMenu() && interaction.customId.startsWith('player:pick')) {
+    label = 'Player info pick';
+    run = () => copyPlayer(interaction, interaction.values[0]);
+  } else if ((interaction.isUserContextMenuCommand() || interaction.isMessageContextMenuCommand()) && interaction.commandName === 'Player info') {
+    label = 'Player info app';
+    run = () => copyPlayer(interaction, interaction.isUserContextMenuCommand() ? interaction.targetUser.id : interaction.targetMessage.author.id);
   } else if (interaction.isModalSubmit() && interaction.customId.startsWith('player:form')) {
     label = 'Player info form';
     run = () => playerFormSent(interaction);
@@ -1305,9 +1349,12 @@ client.once(Events.ClientReady, async ready => {
   try {
     // Replaces the server's whole command list, so commands from older versions disappear.
     await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), twitchCommand.toJSON()],
+      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), twitchCommand.toJSON(),
+        playerInfoUserCommand.toJSON(), playerInfoMessageCommand.toJSON()],
     });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /twitch.`);
+    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /twitch, and Player info under Apps.`);
+    // Redrawn at start, so a list posted by an older version gets its current buttons.
+    refreshPlayerPanel().catch(error => console.error('Could not redraw the player info list:', error.message));
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));

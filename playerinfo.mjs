@@ -71,3 +71,22 @@ export function rosterMessages(entries, icons = {}, size = 4000) {
 export function departed(entries, memberIds) {
   return entries.filter(each => !memberIds.has(each.userId));
 }
+
+// One player's info as separate plain messages, for phones: Discord's phone app cannot select text, and its
+// Copy Text takes a whole message (never an embed), so each piece gets a message of its own to copy.
+export function copyMessages(entry) {
+  return [entry.activision, entry.platform, ...(entry.twitch ? ['https://www.twitch.tv/' + entry.twitch] : [])];
+}
+
+// The pick lists for the copy button: menus of at most 25 players (Discord's limit), A to Z by Activision ID,
+// at most `menus` of them. Each option is { label: Activision ID, value: user ID, description: their name }.
+// names maps a user ID to their name in the server. null when the list is too long for that many menus.
+export function pickerMenus(entries, names = {}, menus = 5) {
+  if (entries.length > menus * 25) return null;
+  const options = [...entries]
+    .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
+    .map(each => ({ label: each.activision.slice(0, 100), value: each.userId, ...(names[each.userId] ? { description: names[each.userId].slice(0, 100) } : {}) }));
+  const chunks = [];
+  for (let i = 0; i < options.length; i += 25) chunks.push(options.slice(i, i + 25));
+  return chunks;
+}

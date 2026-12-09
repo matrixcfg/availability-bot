@@ -178,3 +178,18 @@ export function gameTitle({ team, opponent, note, date, minutes, zone }) {
   return (team + ' vs ' + opponent + (note ? ' (' + note + ')' : '') + ' ' + day + ' @ ' + timeLabel(minutes) + ' ' + zone)
     .slice(0, 100);
 }
+
+// The date (midnight UTC, as dates are kept here) and clock minutes of a moment in the given timezone.
+export function zonedParts(at, timezone) {
+  const local = new Date(at.getTime() + offsetMs(timezone, at));
+  return {
+    date: new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())),
+    minutes: local.getUTCHours() * 60 + local.getUTCMinutes(),
+  };
+}
+
+// A game post's title with a new date and time: everything before the date (matchup, note, [TEST]) stays.
+export function retitle(title, { date, minutes, zone }) {
+  const base = title.replace(/ \d{1,2}\/\d{1,2} @ \S+ \S+$/, '');
+  return (base + ' ' + (date.getUTCMonth() + 1) + '/' + date.getUTCDate() + ' @ ' + timeLabel(minutes) + ' ' + zone).slice(0, 100);
+}

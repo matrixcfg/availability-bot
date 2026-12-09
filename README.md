@@ -58,7 +58,7 @@ It does four things:
 
 1. **Creates a Discord event**, named like `CBL: NØX vs 5*`. It appears under Events at the top of the server, in each member's own time zone. Tapping **Interested** gets a Discord reminder when it starts.
 2. **Opens the lineup post** in that league's schedule-lineups forum, titled like `NØX vs 5* 12/12 @ 10pm ET`, pinging the league's role, with the start time (shown in each reader's time zone), a link to the event, a **Google Calendar** link and a calendar file, `add-to-calendar.ics`. On a phone, open the file: it offers to add the game to the phone's calendar, with a reminder 30 minutes before. (The Google link opens in Discord's own browser, which is not signed in to Google, so it is for computers.)
-3. **Picks the lineup from availability.** It finds that day's availability post in the league's availability channel, whether the bot posted it or a member did, and takes everyone who reacted to the game's hour (10 for a 10pm game, 12 for midnight; a 9:30 game uses 9), leaving out anyone who also reacted ❌. `size` sets how many go in the lineup: 5 for `5v5`, 6 for `5v5+` and `6v6`. They are picked at random, and everyone else who reacted is listed as a sub; with 10 available for a 6v6, that is 6 in the lineup and 4 subs. If too few reacted, the post says how many short it is.
+3. **Picks the lineup from availability.** It finds that day's availability post in the league's availability channel, whether the bot posted it or a member did, and takes everyone who reacted to the game's hour (10 for a 10pm game, 12 for midnight; a 9:30 game uses 9), leaving out anyone who also reacted ❌, and anyone without the league's role or `R6` (the random 6th). `size` sets how many go in the lineup: 5 for `5v5`, 6 for `5v5+` and `6v6`. They are picked at random, and everyone else who reacted is listed as a sub; with 10 available for a 6v6, that is 6 in the lineup and 4 subs. If too few reacted, the post says how many short it is.
 
    A post counts as that day's when its text has the date as M/D (`Monday 12/7`, `12/07`) and it has hour reactions; the newest one wins. Each reaction's hour is read from the emoji: 7️⃣ to 🔟, clock faces 🕖 to 🕛, ❌ ✖️ 🚫 ⛔ for can't make it, and server emojis whose name holds the hour (`keycap_11`, `7_`, `10`, `seven`). So a post using the server's `7_` … `12` emojis works the same as the bot's own. The post lists the lineup one player per line, numbered 1️⃣ to 6️⃣ with unfilled spots shown as *open*, then the subs together on one line after 🔄, the way leaders post lineups by hand. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
 4. **Clears the post's followers 4 hours after the start.** Pinging a role in a post makes everyone in it follow the post; once the game is over the bot removes them all, so old games drop out of everyone's thread list. Anyone can still open the post, and posting in it follows it again.
@@ -87,10 +87,18 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 | `/lineup sub player:@X` | Adds X to the end of the subs; if X was a starter, the first sub takes their spot (or it opens) |
 | `/lineup remove player:@X` | Takes X out of the lineup or the subs; for a starter, the first sub moves up, or the spot opens |
 | `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
+| `/lineup move date: time:` | Moves the game: the title, Discord event, calendar links and file, and the follower clearing all follow, and the lineup is pinged with the new time |
+| `/lineup cancel` | Cancels the game: deletes its Discord event, marks the post cancelled, takes its buttons off and pings the lineup |
 
 ![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)
 
 Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot or was added as a sub. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
+
+Only members with the league's role (`CBL_ROLE` or `PXL_ROLE`) or one of `LINEUP_ROLES` (`R6`) can be in a lineup: the buttons and `/lineup add`, `sub` and `swap` refuse anyone else, while **Drop out** and `/lineup remove` work for anyone.
+
+Every 5 minutes, until the game starts, the bot also:
+- takes out anyone who has lost those roles, the same way as `/lineup remove` (never when nobody has the league's role: that is taken as a wrong setting);
+- reports in the post, without pinging, anyone in the lineup who takes the game's hour off the availability post or reacts ❌. It does not take them out. Someone added by hand who never reacted to that hour is not reported.
 
 ## Twitch go-live posts
 
@@ -159,7 +167,8 @@ Keep the process running: besides answering commands, it posts and clears the av
 - `POLL_TIMEZONE` decides what "today" is when working out dates, the time zone `/game` times are in, and when the weekly rotation runs. Default `America/New_York`.
 - `CBL_FORUM_ID` and `PXL_FORUM_ID` are each league's schedule-lineups forum (right-click it, Copy Channel ID). A league without one is refused by `/game`.
 - `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel. The bot posts and clears the weeks there on its own, and `/game` reads that day's post there to list who can play. Leave one unset to skip both for that league. `/game` searches only the latest 100 messages in the channel, so in a busy channel an older day post can be missed.
-- `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping.
+- `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping. They also decide who can be in that league's lineups.
+- `LINEUP_ROLES` are more roles that can be in any league's lineup, by ID or exact name, comma separated. Default `R6`.
 - `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` are the Twitch application's ID and secret, `TWITCH_CHANNEL_ID` is the channel the go-live posts go in, and `TWITCH_ROLE` (optional, ID or exact name) is pinged in each one. Leave the first three unset to turn the posts off.
 - `PATCHNOTES_CHANNEL_ID` is the channel Modern Warfare multiplayer patch notes go in, and `PATCHNOTES_ROLE` (optional, ID or exact name) is pinged in each post. Leave the channel unset to turn the posts off. The bot needs View Channel, Send Messages and Embed Links there.
 - `TEAM_NAME` is the team name in post titles and events. Default `NØX`.

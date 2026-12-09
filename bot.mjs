@@ -3,11 +3,11 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, newLineup, openSpots, removeLeavers, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { addPlayer, addSub, newLineup, openSpots, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import { departed, platforms, readForm, rosterMessages } from './playerinfo.mjs';
@@ -21,7 +21,7 @@ const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
   LEADER_ROLE = 'Leaders, PXL Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
-  PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE,
+  PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE, LINEUP_ROLES = 'R6',
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
   throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
@@ -114,7 +114,11 @@ const lineupCommand = new SlashCommandBuilder()
     .addUserOption(option => option.setName('player').setDescription('Who to take out').setRequired(true)))
   .addSubcommand(sub => sub.setName('swap').setDescription('Replace a starter with someone else in the same spot')
     .addUserOption(option => option.setName('out').setDescription('The starter coming out').setRequired(true))
-    .addUserOption(option => option.setName('in').setDescription('Who goes in').setRequired(true)));
+    .addUserOption(option => option.setName('in').setDescription('Who goes in').setRequired(true)))
+  .addSubcommand(sub => sub.setName('move').setDescription('Move this game: the title, event, calendar links and reminders follow')
+    .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
+    .addStringOption(option => option.setName('time').setDescription('Eastern time, e.g. 9pm or 10:30pm').setRequired(true)))
+  .addSubcommand(sub => sub.setName('cancel').setDescription('Cancel this game: deletes its event and marks the post cancelled'));
 
 const twitchCommand = new SlashCommandBuilder()
   .setName('twitch')
@@ -441,12 +445,9 @@ async function findRole(guild, setting) {
 // in random order: the first ones fill the lineup and the rest are subs.
 // Returns { picked, source }: those member IDs, and a short note on where they came from (or why there are none;
 // null when no availability channel is set). Never throws, so /game goes ahead even when availability cannot be read.
-async function availablePlayers(guild, channelId, date, minutes, size) {
-  const none = source => ({ picked: [], source });
-  if (!channelId) return none(null);
-  const index = slotIndex(minutes);
-  if (index === null) return none('Availability covers 7pm to midnight, so nobody was picked for ' + timeLabel(minutes));
-  try {
+// The availability post for a date: { day, who } where who(slot) gives a Set of the members who reacted for that
+// slot (read once, then kept), or { problem } saying why there is none.
+async function readDay(guild, channelId, date) {
     const slotOf = await slotReader(guild);
 
     // The day's post can be the bot's or anyone's: the newest message that names the date as M/D
@@ -460,22 +461,45 @@ async function availablePlayers(guild, channelId, date, minutes, size) {
       // Without the Message Content intent, Discord hides the text of other people's messages from the bot.
       const hidden = messages.some(message => !message.author.bot && !message.content && !message.embeds.length
         && !message.attachments.size && !message.stickers.size);
-      return none('No availability post for ' + heading(date) + ' in <#' + channelId + '>'
-        + (hidden ? ' (the bot cannot read members\' posts: turn on Message Content Intent)' : ''));
+      return { problem: 'No availability post for ' + heading(date) + ' in <#' + channelId + '>'
+        + (hidden ? ' (the bot cannot read members\' posts: turn on Message Content Intent)' : '') };
     }
     // Everyone who reacted with any emoji for the slot. Never a bot: the bot seeds its own posts' reactions.
-    const who = async slot => {
-      const ids = new Set();
-      for (const reaction of day.reactions.cache.values()) {
-        if (slotOf(reaction.emoji) !== slot) continue;
-        const users = await reaction.users.fetch();
-        for (const user of users.values()) if (!user.bot && user.id !== client.user.id) ids.add(user.id);
+    const read = new Map();
+    const who = slot => {
+      if (!read.has(slot)) {
+        read.set(slot, (async () => {
+          const ids = new Set();
+          for (const reaction of day.reactions.cache.values()) {
+            if (slotOf(reaction.emoji) !== slot) continue;
+            const users = await reaction.users.fetch();
+            for (const user of users.values()) if (!user.bot && user.id !== client.user.id) ids.add(user.id);
+          }
+          return ids;
+        })());
       }
-      return ids;
+      return read.get(slot);
     };
+    return { day, who };
+}
+
+// roles: only members with one of them are picked (from lineupRoles; when nobody has the first, the league's own,
+// the setting is taken to be wrong and nobody is left out for their roles).
+async function availablePlayers(guild, channelId, date, minutes, size, roles) {
+  const none = source => ({ picked: [], source });
+  if (!channelId) return none(null);
+  const index = slotIndex(minutes);
+  if (index === null) return none('Availability covers 7pm to midnight, so nobody was picked for ' + timeLabel(minutes));
+  try {
+    const found = await readDay(guild, channelId, date);
+    if (found.problem) return none(found.problem);
+    const { day, who } = found;
     const out = await who(6);
-    const here = await memberIds();
-    const players = [...await who(index)].filter(id => !out.has(id) && here.has(id)); // not people who have left
+    const here = await members();
+    const team = roles && [...here.values()].some(each => each.includes(roles[0].id)) ? roles : null;
+    // Not people who have left, nor anyone without the league's role or R6
+    const players = [...await who(index)].filter(id => !out.has(id) && here.has(id)
+      && (!team || team.some(role => here.get(id).includes(role.id))));
     const { lineup, subs } = pickLineup(players, teamSizes[size], randomInt);
     return {
       picked: [...lineup, ...subs],
@@ -521,7 +545,8 @@ async function game(interaction) {
   const role = await findRole(guild, roleSetting);
   const size = interaction.options.getString('size', true);
   const quiet = interaction.options.getBoolean('test') ?? false;
-  const { picked, source } = await availablePlayers(guild, availability, when.evening.date, when.evening.minutes, size);
+  const { picked, source } = await availablePlayers(guild, availability, when.evening.date, when.evening.minutes, size,
+    await lineupRoles(guild, league));
   const lineup = newLineup(teamSizes[size], picked);
 
   const tag = quiet ? '[TEST] ' : '';
@@ -557,6 +582,7 @@ async function game(interaction) {
   const saved = {
     ...lineup,
     quiet,
+    watch: { seen: picked, flagged: [] }, // they were all marked available when picked
     head: (quiet ? '**[TEST]** No one is notified about this post.\n' : '')
       + '**Lineups!!** ' + (role ? '<@&' + role.id + '>' : '') + '\n**' + league + '** · <t:' + unix + ':F> (<t:' + unix + ':R>)',
     // Small print on two lines: where the lineup came from, then the calendar links.
@@ -607,6 +633,91 @@ function lineupMessage(saved) {
 
 // Applies a lineup change to a post: saves it, redraws the post, and says what changed in the thread.
 // change(lineup) returns { lineup, note, ping } or throws an Error with a message for the member.
+// /lineup move: the game moves, and its title, event, calendar links, file and follower clearing go with it.
+async function moveGame(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const thread = interaction.channel;
+  const saved = thread?.isThread() ? store.lineup(thread.id) : null;
+  if (!saved) return reply('This only works in a lineup post made by /game.');
+  let when;
+  try {
+    when = resolveGame(interaction.options.getString('date', true), interaction.options.getString('time', true), POLL_TIMEZONE);
+  } catch (error) {
+    return reply(error.message);
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const was = Math.floor(gameStart(saved) / 1000);
+  const unix = Math.floor(when.start.getTime() / 1000);
+  const end = new Date(when.start.getTime() + gameLength);
+  const eventId = /events\/\d+\/(\d+)/.exec(saved.foot)?.[1];
+  const event = eventId ? await thread.guild.scheduledEvents.fetch(eventId).catch(() => null) : null;
+  if (event) await event.edit({ scheduledStartTime: when.start, scheduledEndTime: end });
+  const game = {
+    title: event?.name ?? thread.name,
+    start: when.start,
+    end,
+    details: (event?.description?.split('\n')[0] ?? '') + ' Lineup: ' + thread.url + (event ? ' · Event: ' + event.url : ''),
+    location: event?.entityMetadata?.location ?? '',
+  };
+  const calendar = googleCalendarUrl(game);
+  const head = saved.head.replace(/<t:\d+:/g, '<t:' + unix + ':');
+  const foot = saved.foot.split('\n')
+    .map(line => line.replace(/\[Google Calendar\]\(<[^>]*>\)/, '[Google Calendar](<' + calendar + '>)')).join('\n');
+  // Saved from a fresh read, so a button press while the event was being moved is kept.
+  const current = store.lineup(thread.id) ?? saved;
+  const updated = { ...current, head, foot, watch: current.watch && { seen: current.watch.seen, flagged: [] } };
+  store.saveLineup(thread.id, updated);
+  store.add(thread.id, when.start.getTime() + unfollowAfter);
+  const starter = await thread.messages.fetch(thread.id);
+  const hasFile = starter.attachments.some(file => file.name.endsWith('.ics'));
+  await starter.edit({
+    ...lineupMessage(updated),
+    allowedMentions: { parse: [] },
+    // The old calendar file goes and a new one takes its place.
+    ...(hasFile ? { attachments: [], files: [new AttachmentBuilder(Buffer.from(icsEvent({ ...game, uid: (eventId ?? thread.id) + '@availability-bot' })), { name: 'add-to-calendar.ics' })] } : {}),
+  });
+  const players = [...updated.spots, ...updated.subs].filter(Boolean);
+  await thread.send({
+    content: '🕒 Moved from <t:' + was + ':F> to **<t:' + unix + ':F>** (<t:' + unix + ':R>).' + (players.length ? ' ' + players.map(id => '<@' + id + '>').join(' ') : ''),
+    allowedMentions: { parse: [], users: updated.quiet ? [] : players },
+  });
+  await interaction.editReply('Moved to <t:' + unix + ':F>.' + (event ? '' : ' (Its Discord event was not found, so only the post changed.)'));
+  // Last, and not waited for: Discord allows few renames, and a held one should not hold up the rest.
+  thread.setName(retitle(thread.name, { ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) }))
+    .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
+}
+
+// /lineup cancel: the event goes, the post says so and loses its buttons, and the lineup stops changing.
+async function cancelGame(interaction) {
+  const thread = interaction.channel;
+  const saved = thread?.isThread() ? store.lineup(thread.id) : null;
+  if (!saved) return interaction.reply({ content: 'This only works in a lineup post made by /game.', flags: MessageFlags.Ephemeral });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  store.dropLineup(thread.id); // first, so no button press changes it now
+  const eventId = /events\/\d+\/(\d+)/.exec(saved.foot)?.[1];
+  if (eventId) {
+    await thread.guild.scheduledEvents.delete(eventId).catch(error => {
+      if (error.code !== 10070) console.error('Could not delete the event for "' + thread.name + '":', error.message); // 10070: already gone
+    });
+  }
+  const starter = await thread.messages.fetch(thread.id);
+  await starter.edit({
+    content: '❌ **This game is cancelled.**\n\n' + lineupMessage(saved).content,
+    components: [],
+    allowedMentions: { parse: [] },
+  });
+  const players = [...saved.spots, ...saved.subs].filter(Boolean);
+  await thread.send({
+    content: '❌ This game is cancelled.' + (players.length ? ' ' + players.map(id => '<@' + id + '>').join(' ') : ''),
+    allowedMentions: { parse: [], users: saved.quiet ? [] : players },
+  });
+  await interaction.editReply('Cancelled' + (eventId ? ', and its Discord event is deleted.' : '.'));
+  if (!thread.name.startsWith('[CANCELLED]')) {
+    thread.setName(('[CANCELLED] ' + thread.name).slice(0, 100))
+      .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
+  }
+}
+
 async function changeLineup(interaction, change) {
   const thread = interaction.channel;
   const saved = thread?.isThread() ? store.lineup(thread.id) : null;
@@ -630,20 +741,60 @@ async function changeLineup(interaction, change) {
 }
 
 // The buttons under a lineup post. Anyone can use them for themselves.
-function lineupButton(interaction) {
+// The league a lineup post belongs to, from the forum it is in: 'CBL', 'PXL', or undefined.
+const leagueOf = thread => Object.keys(leagues).find(league => leagues[league].forum && leagues[league].forum === thread?.parentId);
+
+// Why a member cannot be in this post's lineup (they lack the league's role), or null when they can.
+async function notOnTeam(thread, userId) {
+  const league = leagueOf(thread);
+  const roles = league && await lineupRoles(thread.guild, league);
+  if (!roles) return null; // no role to check against
+  const member = await thread.guild.members.fetch(userId).catch(() => null);
+  if (!member) return '<@' + userId + '> is not in the server.';
+  return roles.some(role => member.roles.cache.has(role.id)) ? null
+    : '<@' + userId + '> does not have the ' + roleNames(roles) + ' role, so cannot be in a ' + league + ' lineup.';
+}
+
+// The roles that let a member into a league's lineups: the league's own role first, then the extra ones (R6).
+// null when the league's role cannot be found, so nothing is checked against a wrong setting.
+async function lineupRoles(guild, league) {
+  const role = await findRole(guild, leagues[league]?.role).catch(() => null);
+  if (!role) return null;
+  const extra = [];
+  for (const setting of extraLineupRoles) {
+    const found = await findRole(guild, setting).catch(() => null);
+    if (found && found.id !== role.id) extra.push(found);
+  }
+  return [role, ...extra];
+}
+const roleNames = roles => roles.map(role => '**' + role.name + '**').join(' or ');
+
+// The start of a lineup post's game, in ms, from the time in its message.
+const gameStart = saved => Number(/<t:(\d+):F>/.exec(saved?.head ?? '')?.[1]) * 1000;
+
+async function lineupButton(interaction) {
   const id = interaction.user.id;
+  if (interaction.customId === 'lineup:take' || interaction.customId === 'lineup:sub') {
+    const problem = await notOnTeam(interaction.channel, id);
+    if (problem) return interaction.reply({ content: problem.replace('<@' + id + '> does', 'You do').replace('<@' + id + '> is', 'You are'), flags: MessageFlags.Ephemeral });
+  }
   if (interaction.customId === 'lineup:take') return changeLineup(interaction, lineup => addPlayer(lineup, id));
   if (interaction.customId === 'lineup:sub') return changeLineup(interaction, lineup => addSub(lineup, id));
   if (interaction.customId === 'lineup:drop') return changeLineup(interaction, lineup => removePlayer(lineup, id));
 }
 
 // /lineup add, sub, remove and swap: a leader changing the lineup of the post they run it in.
-function lineup(interaction) {
+async function lineup(interaction) {
   const player = name => interaction.options.getUser(name, true);
   const sub = interaction.options.getSubcommand();
+  if (sub === 'move') return moveGame(interaction);
+  if (sub === 'cancel') return cancelGame(interaction);
   for (const name of sub === 'swap' ? ['out', 'in'] : ['player']) {
     if (player(name).bot) return interaction.reply({ content: 'Bots cannot be in a lineup.', flags: MessageFlags.Ephemeral });
   }
+  const joining = { add: 'player', sub: 'player', swap: 'in' }[sub]; // taking someone out never needs the role
+  const problem = joining && await notOnTeam(interaction.channel, player(joining).id);
+  if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   if (sub === 'add') return changeLineup(interaction, saved => addPlayer(saved, player('player').id));
   if (sub === 'sub') return changeLineup(interaction, saved => addSub(saved, player('player').id));
   if (sub === 'remove') return changeLineup(interaction, saved => removePlayer(saved, player('player').id));
@@ -824,13 +975,68 @@ function playerForm(saved, emojis = {}, forUser = null) {
   );
 }
 
-// The IDs of everyone in the server, as a Set.
-async function memberIds() {
-  const here = new Set();
+// A lineup's 5-minute check. Anyone who left the server comes out (until the followers are cleared). Before the
+// game starts, anyone without the league's role comes out too, and players who take the game's hour off their
+// availability are reported in the post. here: from members(). days: availability posts already read.
+async function checkLineup(threadId, here, days) {
+  const thread = await client.channels.fetch(threadId);
+  await takeOut(thread, saved => removeLeavers(saved, here));
+  const start = gameStart(store.lineup(threadId));
+  const league = leagueOf(thread);
+  if (!(start > Date.now()) || !league) return;
+  const allowed = await lineupRoles(thread.guild, league);
+  const has = (roles, role) => roles.includes(role.id);
+  // Never when nobody has the league's role: that is a wrong setting, not a team that has left.
+  if (allowed && [...here.values()].some(roles => has(roles, allowed[0]))) {
+    const team = new Set([...here].filter(([, roles]) => allowed.some(role => has(roles, role))).map(([id]) => id));
+    await takeOut(thread, saved => removeLeavers(saved, team, 'no longer has the ' + roleNames(allowed) + ' role'));
+  }
+
+  const channelId = leagues[league].availability;
+  if (!channelId) return;
+  const evening = gameEvening(...Object.values(zonedParts(new Date(start), POLL_TIMEZONE)));
+  const slot = slotIndex(evening.minutes);
+  if (slot === null) return;
+  const key = channelId + ' ' + evening.date.toISOString();
+  if (!days.has(key)) days.set(key, readDay(thread.guild, channelId, evening.date).catch(() => ({ problem: 'unreadable' })));
+  const found = await days.get(key);
+  if (found.problem) return; // nothing to compare with: never take that as nobody being available
+  const out = await found.who(6);
+  const available = new Set([...await found.who(slot)].filter(id => !out.has(id)));
+  const saved = store.lineup(threadId);
+  const { watch, gone: notAvailable } = watchAvailability(saved, saved.watch, available);
+  if (JSON.stringify(watch) === JSON.stringify(saved.watch)) return;
+  store.saveLineup(threadId, { ...store.lineup(threadId), watch });
+  if (!notAvailable.length) return;
+  const hourLabel = timeLabel(Math.floor(evening.minutes / 60) * 60);
+  await thread.send({
+    content: '⚠️ ' + notAvailable.map(id => '<@' + id + '>').join(' ') + (notAvailable.length > 1 ? ' are' : ' is')
+      + ' no longer marked available for ' + hourLabel + ' on [the availability post](<' + found.day.url + '>).',
+    allowedMentions: { parse: [] },
+  });
+  console.log('Lineup ' + thread.name + ': ' + notAvailable.length + ' no longer available.');
+}
+
+// Applies a change that takes players out (removeLeavers), redraws the post and says so in it.
+async function takeOut(thread, change) {
+  const saved = store.lineup(thread.id);
+  const result = saved && change(saved);
+  if (!result) return;
+  const updated = { ...saved, ...result.lineup };
+  store.saveLineup(thread.id, updated);
+  const starter = await thread.messages.fetch(thread.id);
+  await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
+  await thread.send({ content: result.note, allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping } });
+  console.log('Lineup ' + thread.name + ': ' + result.note.replace(/<@\d+>/g, 'someone'));
+}
+
+// Everyone in the server: a Map of member ID to their role IDs.
+async function members() {
+  const here = new Map();
   let after = '0';
   for (;;) {
     const page = await client.rest.get(Routes.guildMembers(DISCORD_GUILD_ID), { query: new URLSearchParams({ limit: '1000', after }) });
-    for (const member of page) here.add(member.user.id);
+    for (const member of page) here.set(member.user.id, member.roles);
     if (page.length < 1000) break;
     after = page.at(-1).user.id;
   }
@@ -838,28 +1044,18 @@ async function memberIds() {
   return here;
 }
 
-// Takes people who have left the server off the player info list and the lineups of games still to come
-// (a starter's spot goes to the first sub). Run with the other checks every 5 minutes.
+// Takes people who have left the server off the player info list, and checks the lineups of games still to come.
+// Run with the other checks every 5 minutes.
 async function dropLeavers() {
   const players = store.players();
   const threads = store.liveLineups();
   if (!players.length && !threads.length) return;
-  const here = await memberIds();
+  const here = await members();
+  const days = new Map(); // availability posts read in this check, so each is read once
   for (const threadId of threads) {
-    const saved = store.lineup(threadId);
-    const result = saved && removeLeavers(saved, here);
-    if (!result) continue;
-    const updated = { ...saved, ...result.lineup };
-    store.saveLineup(threadId, updated);
-    try {
-      const thread = await client.channels.fetch(threadId);
-      const starter = await thread.messages.fetch(threadId);
-      await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
-      await thread.send({ content: result.note, allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping } });
-      console.log('Lineup ' + thread.name + ': took out players who left the server.');
-    } catch (error) {
-      if (!gone.has(error.code)) throw error;
-    }
+    await checkLineup(threadId, here, days).catch(error => {
+      if (!gone.has(error.code)) console.error('Lineup check for ' + threadId + ' failed:', error.message);
+    });
   }
   const leavers = departed(players, here);
   for (const each of leavers) {
@@ -1057,6 +1253,8 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions
 // Only members with one of the leader roles (LEADER_ROLE, comma-separated) or Administrator may use the bot.
 // A role in the list that the server does not have is skipped.
 const leaderRoles = LEADER_ROLE.split(',').map(each => each.trim()).filter(Boolean);
+// Roles that may be in any league's lineups besides the league's own role: R6, the random 6th.
+const extraLineupRoles = LINEUP_ROLES.split(',').map(each => each.trim()).filter(Boolean);
 async function isLeader(interaction) {
   if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
   const roles = interaction.member?.roles;

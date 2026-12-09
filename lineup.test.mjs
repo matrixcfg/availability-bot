@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { removeLeavers, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -63,4 +63,25 @@ test('removeLeavers leaves a spot open when no sub is left', () => {
   assert.deepEqual(result.lineup.spots, ['a', null]);
   assert.equal(result.note, '<@b> left the server. Spot 2 is open.');
   assert.deepEqual(result.ping, []);
+});
+
+test('removeLeavers can give another reason', () => {
+  const result = removeLeavers({ spots: ['a', 'b'], subs: ['c'] }, new Set(['a', 'c']), 'no longer has the CBL role');
+  assert.deepEqual(result.lineup.spots, ['a', 'c']);
+  assert.equal(result.note, '<@b> no longer has the CBL role. <@c> moves up to spot 2.');
+});
+
+test('watchAvailability reports players who take their hour off, once', () => {
+  const lineup = { spots: ['a', 'b', 'c'], subs: ['d'] };
+  let { watch, gone } = watchAvailability(lineup, null, new Set(['a', 'b', 'd']));
+  assert.deepEqual(watch, { seen: ['a', 'b', 'd'], flagged: [] });
+  assert.deepEqual(gone, []);
+  ({ watch, gone } = watchAvailability(lineup, watch, new Set(['a'])));
+  assert.deepEqual(gone, ['b', 'd']); // c never marked the hour (added by hand), so is not reported
+  ({ watch, gone } = watchAvailability(lineup, watch, new Set(['a'])));
+  assert.deepEqual(gone, []);
+  ({ watch, gone } = watchAvailability(lineup, watch, new Set(['a', 'b', 'c'])));
+  assert.deepEqual(watch, { seen: ['a', 'b', 'c', 'd'], flagged: ['d'] });
+  ({ watch, gone } = watchAvailability(lineup, watch, new Set(['a', 'c'])));
+  assert.deepEqual(gone, ['b']);
 });

@@ -77,12 +77,13 @@ export function swapPlayers(lineup, out, into) {
   };
 }
 
-// Takes out everyone not among memberIds (a Set): people who left the server. Each starter's spot goes to the first
-// sub still here, or is left open. null when nobody in it has left.
-export function removeLeavers(lineup, memberIds) {
-  const leavers = [...lineup.spots, ...lineup.subs].filter(id => id !== null && !memberIds.has(id));
+// Takes out everyone not in keep (a Set or Map of member IDs): people who left the server, or lost the team role.
+// Each starter's spot goes to the first sub still in, or is left open. reason says why, in the note.
+// null when there is nobody to take out.
+export function removeLeavers(lineup, keep, reason = 'left the server') {
+  const leavers = [...lineup.spots, ...lineup.subs].filter(id => id !== null && !keep.has(id));
   if (!leavers.length) return null;
-  let current = { ...lineup, subs: lineup.subs.filter(id => memberIds.has(id)) };
+  let current = { ...lineup, subs: lineup.subs.filter(id => keep.has(id)) };
   const notes = [];
   const ping = [];
   for (const id of leavers) {
@@ -92,5 +93,21 @@ export function removeLeavers(lineup, memberIds) {
     notes.push(result.note);
     ping.push(...result.ping);
   }
-  return { lineup: current, note: notes.join(' ').replaceAll(' is out.', ' left the server.').replaceAll(' is off the subs.', ' left the server and is off the subs.'), ping };
+  const note = notes.join(' ').replaceAll(' is out.', ' ' + reason + '.').replaceAll(' is off the subs.', ' ' + reason + ' and is off the subs.');
+  return { lineup: current, note, ping };
+}
+
+// Watching the lineup's availability. watch is { seen, flagged } from the last check (null before the first):
+// seen, the players marked available for the game's hour at some point; flagged, those already reported as no
+// longer available. available: a Set of who is marked available now. Returns { watch, gone }: the new watch, and
+// the players to report now. Someone added by hand who never marked the hour is never reported, and nobody is
+// reported twice unless they mark it again and then take it off again.
+export function watchAvailability(lineup, watch, available) {
+  const members = [...lineup.spots, ...lineup.subs].filter(id => id !== null);
+  const here = members.filter(id => available.has(id));
+  if (!watch) return { watch: { seen: here, flagged: [] }, gone: [] };
+  const seen = new Set([...watch.seen, ...here]);
+  const flagged = watch.flagged.filter(id => members.includes(id) && !available.has(id));
+  const gone = members.filter(id => seen.has(id) && !available.has(id) && !flagged.includes(id));
+  return { watch: { seen: members.filter(id => seen.has(id)), flagged: [...flagged, ...gone] }, gone };
 }

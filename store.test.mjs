@@ -21,7 +21,7 @@ test('lineups are saved per post and can be replaced or dropped', () => {
   const store = openStore(':memory:');
   assert.equal(store.lineup('t'), null);
   store.saveLineup('t', { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom' });
-  assert.deepEqual(store.lineup('t'), { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom', quiet: false });
+  assert.deepEqual(store.lineup('t'), { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom', quiet: false, watch: null });
   store.saveLineup('t', { spots: ['a', 'b'], subs: [], head: 'top', foot: 'bottom', quiet: true });
   assert.deepEqual(store.lineup('t').spots, ['a', 'b']);
   assert.equal(store.lineup('t').quiet, true);

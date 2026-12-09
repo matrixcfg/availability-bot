@@ -18,6 +18,10 @@ export function openStore(file) {
     foot TEXT NOT NULL,
     quiet INTEGER NOT NULL DEFAULT 0 -- 1 for a test post: changes to it ping nobody
   )`);
+  // JSON { seen, flagged }: whose availability for the game's hour the bot is watching (see watchAvailability)
+  if (!db.prepare('PRAGMA table_info(lineup)').all().some(column => column.name === 'watch')) {
+    db.exec('ALTER TABLE lineup ADD COLUMN watch TEXT');
+  }
   // The availability weeks the bot posted in each channel, with their messages, so a week is never posted twice
   // and its messages can be removed later even once chat has pushed them out of view.
   db.exec(`CREATE TABLE IF NOT EXISTS availability_week (
@@ -103,8 +107,8 @@ export function openStore(file) {
   const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
   const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
   const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
-  const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet) VALUES (?, ?, ?, ?, ?, ?)');
-  const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet FROM lineup WHERE thread_id = ?');
+  const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet, watch) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet, watch FROM lineup WHERE thread_id = ?');
   const dropLineup = db.prepare('DELETE FROM lineup WHERE thread_id = ?');
   const liveLineups = db.prepare('SELECT lineup.thread_id AS threadId FROM lineup JOIN unfollow ON unfollow.thread_id = lineup.thread_id');
   const add = db.prepare('INSERT OR REPLACE INTO unfollow (thread_id, due, tries) VALUES (?, ?, 0)');
@@ -116,14 +120,15 @@ export function openStore(file) {
     due: now => due.all(now),
     done: threadId => { done.run(threadId); },
     retry: (threadId, when) => { retry.run(when, threadId); },
-    saveLineup: (threadId, { spots, subs, head, foot, quiet = false }) => {
-      saveLineup.run(threadId, JSON.stringify(spots), JSON.stringify(subs), head, foot, quiet ? 1 : 0);
+    saveLineup: (threadId, { spots, subs, head, foot, quiet = false, watch = null }) => {
+      saveLineup.run(threadId, JSON.stringify(spots), JSON.stringify(subs), head, foot, quiet ? 1 : 0, watch ? JSON.stringify(watch) : null);
     },
-    // { spots, subs, head, foot, quiet }, or null for a post the bot has no lineup for
+    // { spots, subs, head, foot, quiet, watch }, or null for a post the bot has no lineup for
     lineup: threadId => {
       const row = getLineup.get(threadId);
       return row
-        ? { spots: JSON.parse(row.spots), subs: JSON.parse(row.subs), head: row.head, foot: row.foot, quiet: row.quiet === 1 }
+        ? { spots: JSON.parse(row.spots), subs: JSON.parse(row.subs), head: row.head, foot: row.foot, quiet: row.quiet === 1,
+          watch: row.watch ? JSON.parse(row.watch) : null }
         : null;
     },
     dropLineup: threadId => { dropLineup.run(threadId); },

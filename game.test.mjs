@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
+import { retitle, zonedParts, emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, parseTime, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 
 const zone = 'America/New_York';
 const now = new Date('2026-12-05T18:00:00Z'); // Saturday December 5, 2026, 1 PM in New York
@@ -136,4 +136,17 @@ test('am games are on the date given: 12/7 @ 1am, asked for on the evening of 12
   const now = new Date('2026-12-07T02:55:00Z'); // 9:55pm ET on 12/6
   assert.equal(resolveGame('12/7', '1am', 'America/New_York', now).start.toISOString(), '2026-12-07T06:00:00.000Z');
   assert.equal(resolveGame('12/7', '12am', 'America/New_York', now).start.toISOString(), '2026-12-07T05:00:00.000Z');
+});
+
+test('zonedParts gives the local date and time of a moment', () => {
+  const parts = zonedParts(new Date('2026-12-10T03:30:00Z'), 'America/New_York');
+  assert.equal(parts.date.toISOString(), '2026-12-09T00:00:00.000Z');
+  assert.equal(parts.minutes, 22 * 60 + 30);
+});
+
+test('retitle swaps the date and time and keeps the rest', () => {
+  const date = new Date(Date.UTC(2026, 11, 10));
+  assert.equal(retitle('NØX vs XO 12/9 @ 10:30pm ET', { date, minutes: 23 * 60, zone: 'ET' }), 'NØX vs XO 12/10 @ 11pm ET');
+  assert.equal(retitle('[TEST] NØX vs .Gov (BO3) 12/12 @ 11pm ET', { date, minutes: 21 * 60, zone: 'ET' }),
+    '[TEST] NØX vs .Gov (BO3) 12/10 @ 9pm ET');
 });

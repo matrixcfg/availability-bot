@@ -729,9 +729,29 @@ async function twitchSetup(interaction) {
 // Player info: a message listing everyone's Activision ID, platform and Twitch, with a button that opens a form.
 // Anyone can fill in their own; /playerinfo is for leaders. The message's place is kept as 'channelId/messageId'.
 // The list's messages, in order; the last one carries the button, so it sits at the bottom of the channel.
-function playerPanel() {
+// The server emojis named pc, playstation and xbox, shown in place of the platform names: { PC: GuildEmoji }.
+// Looked up each time, so an emoji added or renamed later is picked up without a restart; cached skips the lookup
+// and returns the result straight away, from what the bot already knows.
+function platformEmojis(cached = false) {
+  const guild = client.guilds.cache.get(DISCORD_GUILD_ID);
+  if (cached) return pickPlatformEmojis(guild.emojis.cache);
+  return guild.emojis.fetch().then(pickPlatformEmojis);
+}
+
+function pickPlatformEmojis(emojis) {
+  const found = {};
+  for (const platform of platforms) {
+    const emoji = emojis.find(each => each.name.toLowerCase() === platform.toLowerCase());
+    if (emoji) found[platform] = emoji;
+  }
+  return found;
+}
+
+async function playerPanel() {
+  const emojis = await platformEmojis().catch(() => ({}));
+  const icons = Object.fromEntries(Object.entries(emojis).map(([platform, emoji]) => [platform, emoji.toString()]));
   const button = new ButtonBuilder().setCustomId('player:edit').setLabel('Add / update my info').setEmoji('🎮').setStyle(ButtonStyle.Primary);
-  const messages = rosterMessages(store.players());
+  const messages = rosterMessages(store.players(), icons);
   return messages.map((message, index) => ({
     ...message,
     components: index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button)] : [],
@@ -757,7 +777,7 @@ function refreshPlayerPanel() {
       if (!gone.has(error.code)) throw error;
       return console.error('The player info channel was deleted. Post the list again with /playerinfo post.');
     }
-    const messages = playerPanel();
+    const messages = await playerPanel();
     const ids = [];
     for (const [index, message] of messages.entries()) {
       const id = place.messageIds[index];
@@ -777,7 +797,7 @@ function refreshPlayerPanel() {
   });
 }
 
-function playerForm(saved) {
+function playerForm(saved, emojis = {}) {
   const activision = new TextInputBuilder().setCustomId('activision').setStyle(TextInputStyle.Short)
     .setPlaceholder('Name#1234567').setMinLength(3).setMaxLength(40).setRequired(true);
   const twitch = new TextInputBuilder().setCustomId('twitch').setStyle(TextInputStyle.Short)
@@ -785,7 +805,10 @@ function playerForm(saved) {
   if (saved) activision.setValue(saved.activision);
   if (saved?.twitch) twitch.setValue('twitch.tv/' + saved.twitch);
   const platform = new StringSelectMenuBuilder().setCustomId('platform').setPlaceholder('PC, PlayStation or Xbox')
-    .setRequired(true).addOptions(platforms.map(each => ({ label: each, value: each, default: saved?.platform === each })));
+    .setRequired(true).addOptions(platforms.map(each => ({
+      label: each, value: each, default: saved?.platform === each,
+      ...(emojis[each] ? { emoji: { id: emojis[each].id, name: emojis[each].name } } : {}),
+    })));
   return new ModalBuilder().setCustomId('player:form').setTitle('Player info').addLabelComponents(
     new LabelBuilder().setLabel('Activision ID').setDescription('Your name, #, then the number').setTextInputComponent(activision),
     new LabelBuilder().setLabel('Platform').setStringSelectMenuComponent(platform),
@@ -824,7 +847,7 @@ async function playerInfo(interaction) {
   const old = panelPlace();
   await oneAtATime('player-panel', async () => {
     const ids = [];
-    for (const message of playerPanel()) ids.push((await channel.send({ ...message, content: message.content || null })).id);
+    for (const message of await playerPanel()) ids.push((await channel.send({ ...message, content: message.content || null })).id);
     store.saveSetting('player_panel', channel.id + '/' + ids.join(','));
     for (const id of old?.messageIds ?? []) await deleteMessage(old.channelId, id).catch(() => {});
   });
@@ -966,7 +989,8 @@ client.on(Events.InteractionCreate, interaction => {
     run = () => lineupButton(interaction);
   } else if (interaction.isButton() && interaction.customId === 'player:edit') {
     label = 'Player info button';
-    run = () => interaction.showModal(playerForm(store.player(interaction.user.id)));
+    // The emojis from the cache: the form has to open within 3 seconds, so no lookup first.
+    run = () => interaction.showModal(playerForm(store.player(interaction.user.id), platformEmojis(true)));
   } else if (interaction.isModalSubmit() && interaction.customId === 'player:form') {
     label = 'Player info form';
     run = () => playerFormSent(interaction);

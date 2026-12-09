@@ -64,6 +64,15 @@ test('rosterMessages carries a long list on into more messages, never splitting 
   for (const message of messages) assert.match(message.embeds[0].description, /^<@/);
 });
 
+test('rosterMessages shows a platform emoji in place of the name where there is one', () => {
+  const [message] = rosterMessages([
+    { userId: '1', activision: 'a#1234', platform: 'PC', twitch: null },
+    { userId: '2', activision: 'b#1234', platform: 'Xbox', twitch: null },
+  ], { PC: '<:pc:1580038287102443631>' });
+  assert.equal(message.embeds[0].description, '<@1>\n`a#1234`\n<:pc:1580038287102443631>\n\n<@2>\n`b#1234`\nXbox');
+  assert.equal(message.embeds[0].footer.text, '2 players · 1 PC · 1 Xbox');
+});
+
 test('rosterMessages with nobody says so', () => {
   assert.match(rosterMessages([])[0].embeds[0].description, /Nobody yet/);
   assert.equal(rosterMessages([])[0].embeds[0].footer.text, '0 players');

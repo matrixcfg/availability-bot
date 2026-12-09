@@ -25,15 +25,16 @@ export function readForm({ activision, twitch, platform }) {
 }
 
 // The list: one block per player, like #roster (mention, Activision ID, Twitch link, platform), so a block can be
-// copied and pasted whole. Sorted A to Z by Activision ID.
+// copied and pasted whole. Sorted A to Z by Activision ID. icons maps a platform to the server emoji shown in place
+// of its name, such as { PC: '<:pc:123>' }; a platform without one is shown as text.
 // Returns the messages to post, in order, each one embed of at most `size` characters, so the list never runs out
 // of room: it carries on in another message. The first one carries the heading; the last, the counts.
 // entries: [{ userId, activision, platform, twitch }]
-export function rosterMessages(entries, size = 4000) {
+export function rosterMessages(entries, icons = {}, size = 4000) {
   const blocks = [...entries]
     .sort((a, b) => a.activision.localeCompare(b.activision, 'en', { sensitivity: 'base' }))
     .map(each => ['<@' + each.userId + '>', '`' + each.activision + '`']
-      .concat(each.twitch ? ['https://www.twitch.tv/' + each.twitch] : [], [each.platform]).join('\n'));
+      .concat(each.twitch ? ['https://www.twitch.tv/' + each.twitch] : [], [icons[each.platform] ?? each.platform]).join('\n'));
   const texts = [];
   let text = '';
   for (const block of blocks) {

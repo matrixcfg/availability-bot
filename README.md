@@ -117,7 +117,7 @@ To set it up, register an application at the [Twitch developer console](https://
 | `/playerinfo post` | Posts the list here; if it was posted somewhere else, that one is removed |
 | `/playerinfo remove player:@name` | Takes someone off the list |
 
-Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
+Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. If the server has emojis named `pc`, `playstation` and `xbox`, they are shown in place of the platform names, in the list and in the form's platform menu. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
 
 ## Patch notes posts
 

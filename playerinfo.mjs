@@ -60,3 +60,8 @@ export function rosterMessages(entries, icons = {}, size = 4000) {
     }],
   }));
 }
+
+// The entries whose member is not among memberIds (a Set): people who have left the server.
+export function departed(entries, memberIds) {
+  return entries.filter(each => !memberIds.has(each.userId));
+}

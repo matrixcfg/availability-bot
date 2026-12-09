@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readActivision, readForm, rosterMessages } from './playerinfo.mjs';
+import { departed, readActivision, readForm, rosterMessages } from './playerinfo.mjs';
 
 test('readActivision takes name#number and tidies spaces round the #', () => {
   assert.equal(readActivision(' Goose_xINC#4921188 '), 'Goose_xINC#4921188');
@@ -76,4 +76,10 @@ test('rosterMessages shows a platform emoji in place of the name where there is 
 test('rosterMessages with nobody says so', () => {
   assert.match(rosterMessages([])[0].embeds[0].description, /Nobody yet/);
   assert.equal(rosterMessages([])[0].embeds[0].footer.text, '0 players');
+});
+
+test('departed picks out the players no longer in the server', () => {
+  const entries = [{ userId: '1' }, { userId: '2' }, { userId: '3' }];
+  assert.deepEqual(departed(entries, new Set(['1', '3', '9'])), [{ userId: '2' }]);
+  assert.deepEqual(departed(entries, new Set(['1', '2', '3'])), []);
 });

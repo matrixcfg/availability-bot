@@ -115,7 +115,10 @@ To set it up, register an application at the [Twitch developer console](https://
 | Command | What it does |
 | --- | --- |
 | `/playerinfo post` | Posts the list here; if it was posted somewhere else, that one is removed |
+| `/playerinfo edit player:@name` | Opens the form for that person, filled in with their info, to add or change it |
 | `/playerinfo remove player:@name` | Takes someone off the list |
+
+People who leave the server drop off the list on their own, within 5 minutes.
 
 Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. If the server has emojis named `pc`, `playstation` and `xbox`, they are shown in place of the platform names, in the list and in the form's platform menu. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
 

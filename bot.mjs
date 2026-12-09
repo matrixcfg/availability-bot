@@ -10,7 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
-import { platforms, readForm, rosterMessages } from './playerinfo.mjs';
+import { departed, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -131,6 +131,8 @@ const playerInfoCommand = new SlashCommandBuilder()
   .setDescription('The player info list: Activision IDs, platforms and Twitch')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('post').setDescription('Post the player info list and its button in this channel (moves it if it is elsewhere)'))
+  .addSubcommand(sub => sub.setName('edit').setDescription("Add or change someone's info: opens the form for them")
+    .addUserOption(option => option.setName('player').setDescription('Whose info to change').setRequired(true)))
   .addSubcommand(sub => sub.setName('remove').setDescription("Take someone's info off the list")
     .addUserOption(option => option.setName('player').setDescription('Whose info to remove').setRequired(true)));
 
@@ -797,7 +799,9 @@ function refreshPlayerPanel() {
   });
 }
 
-function playerForm(saved, emojis = {}) {
+// The form, filled in with saved info. forUser is the member a leader is editing (from /playerinfo edit);
+// without it, the form is for whoever pressed the button.
+function playerForm(saved, emojis = {}, forUser = null) {
   const activision = new TextInputBuilder().setCustomId('activision').setStyle(TextInputStyle.Short)
     .setPlaceholder('Name#1234567').setMinLength(3).setMaxLength(40).setRequired(true);
   const twitch = new TextInputBuilder().setCustomId('twitch').setStyle(TextInputStyle.Short)
@@ -809,11 +813,33 @@ function playerForm(saved, emojis = {}) {
       label: each, value: each, default: saved?.platform === each,
       ...(emojis[each] ? { emoji: { id: emojis[each].id, name: emojis[each].name } } : {}),
     })));
-  return new ModalBuilder().setCustomId('player:form').setTitle('Player info').addLabelComponents(
+  const title = forUser ? ('Player info: ' + forUser.displayName).slice(0, 45) : 'Player info';
+  return new ModalBuilder().setCustomId(forUser ? 'player:form:' + forUser.id : 'player:form').setTitle(title).addLabelComponents(
     new LabelBuilder().setLabel('Activision ID').setDescription('Your name, #, then the number').setTextInputComponent(activision),
     new LabelBuilder().setLabel('Platform').setStringSelectMenuComponent(platform),
     new LabelBuilder().setLabel('Twitch').setDescription('Only if you stream').setTextInputComponent(twitch),
   );
+}
+
+// Takes people who have left the server off the list. Run with the other checks every 5 minutes.
+async function dropLeavers() {
+  const players = store.players();
+  if (!players.length) return;
+  const here = new Set();
+  let after = '0';
+  for (;;) {
+    const page = await client.rest.get(Routes.guildMembers(DISCORD_GUILD_ID), { query: new URLSearchParams({ limit: '1000', after }) });
+    for (const member of page) here.add(member.user.id);
+    if (page.length < 1000) break;
+    after = page.at(-1).user.id;
+  }
+  if (!here.size) return; // never empty the list on a bad answer
+  const leavers = departed(players, here);
+  for (const each of leavers) {
+    store.dropPlayer(each.userId);
+    console.log('Player info: took ' + each.activision + ' off the list (left the server).');
+  }
+  if (leavers.length) await refreshPlayerPanel();
 }
 
 async function playerFormSent(interaction) {
@@ -822,10 +848,15 @@ async function playerFormSent(interaction) {
     twitch: interaction.fields.getTextInputValue('twitch') ?? '',
     platform: interaction.fields.getStringSelectValues('platform')[0] ?? '',
   });
-  if (error) return interaction.reply({ content: error + ' Press the button to try again.', flags: MessageFlags.Ephemeral });
-  store.savePlayer(interaction.user.id, info);
+  const forId = interaction.customId.split(':')[2]; // set when a leader is editing someone else
+  if (forId && !await isLeader(interaction)) {
+    return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + " can change someone else's info.", flags: MessageFlags.Ephemeral });
+  }
+  const again = forId ? ' Run /playerinfo edit again to fix it.' : ' Press the button to try again.';
+  if (error) return interaction.reply({ content: error + again, flags: MessageFlags.Ephemeral });
+  store.savePlayer(forId ?? interaction.user.id, info);
   await interaction.reply({
-    content: 'Saved: `' + info.activision + '` on ' + info.platform + (info.twitch ? ', streaming at twitch.tv/' + info.twitch : '') + '.',
+    content: (forId ? 'Saved for <@' + forId + '>: `' : 'Saved: `') + info.activision + '` on ' + info.platform + (info.twitch ? ', streaming at twitch.tv/' + info.twitch : '') + '.',
     flags: MessageFlags.Ephemeral,
   });
   await refreshPlayerPanel();
@@ -833,6 +864,11 @@ async function playerFormSent(interaction) {
 
 async function playerInfo(interaction) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  if (interaction.options.getSubcommand() === 'edit') {
+    const member = interaction.options.getMember('player');
+    if (!member) return reply('That person is not in the server.');
+    return interaction.showModal(playerForm(store.player(member.id), platformEmojis(true), member));
+  }
   if (interaction.options.getSubcommand() === 'remove') {
     const user = interaction.options.getUser('player');
     if (!store.dropPlayer(user.id)) return reply('<@' + user.id + '> is not on the list.');
@@ -991,7 +1027,7 @@ client.on(Events.InteractionCreate, interaction => {
     label = 'Player info button';
     // The emojis from the cache: the form has to open within 3 seconds, so no lookup first.
     run = () => interaction.showModal(playerForm(store.player(interaction.user.id), platformEmojis(true)));
-  } else if (interaction.isModalSubmit() && interaction.customId === 'player:form') {
+  } else if (interaction.isModalSubmit() && interaction.customId.startsWith('player:form')) {
     label = 'Player info form';
     run = () => playerFormSent(interaction);
   } else if (interaction.isChatInputCommand()) {
@@ -1025,6 +1061,7 @@ client.once(Events.ClientReady, async ready => {
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
+      await dropLeavers().catch(error => console.error('Player info check failed:', error));
     };
     check();
     setInterval(check, 5 * 60000);

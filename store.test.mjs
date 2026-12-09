@@ -96,3 +96,18 @@ test('the players a nudge messaged directly are remembered until its week is ove
   assert.deepEqual([...store.nudgeDms('c', '2026-12-07', 'sunday')], []);
   store.close();
 });
+
+test('player info is saved, replaced and removed', () => {
+  const store = openStore(':memory:');
+  assert.equal(store.player('1'), null);
+  store.savePlayer('1', { activision: 'yuki#3686092', platform: 'PC', twitch: 'kunasaur' });
+  store.savePlayer('1', { activision: 'yuki#3686092', platform: 'PlayStation' });
+  store.savePlayer('2', { activision: 'Buhtplug#2034088', platform: 'Xbox' });
+  assert.deepEqual(store.player('1'), { userId: '1', activision: 'yuki#3686092', platform: 'PlayStation', twitch: null });
+  assert.deepEqual(store.players().map(each => each.userId), ['2', '1']);
+  assert.equal(store.dropPlayer('2'), true);
+  assert.equal(store.dropPlayer('2'), false);
+  assert.equal(store.setting('panel'), null);
+  store.saveSetting('panel', 'a/b');
+  assert.equal(store.setting('panel'), 'a/b');
+});

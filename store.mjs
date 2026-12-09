@@ -75,6 +75,24 @@ export function openStore(file) {
   )`);
   const getNotes = db.prepare('SELECT key FROM patch_note');
   const addNote = db.prepare('INSERT OR IGNORE INTO patch_note (key, handled) VALUES (?, ?)');
+  // Each member's player info from the form, and the message that lists everyone.
+  db.exec(`CREATE TABLE IF NOT EXISTS player_info (
+    user_id TEXT PRIMARY KEY,
+    activision TEXT NOT NULL,      -- as Name#1234567
+    platform TEXT NOT NULL,        -- 'PC', 'PlayStation' or 'Xbox'
+    twitch TEXT,                   -- Twitch login, null if they do not stream
+    updated INTEGER NOT NULL       -- when, in ms since 1970
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS setting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`);
+  const getPlayers = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info ORDER BY activision');
+  const getPlayer = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info WHERE user_id = ?');
+  const savePlayer = db.prepare('INSERT OR REPLACE INTO player_info (user_id, activision, platform, twitch, updated) VALUES (?, ?, ?, ?, ?)');
+  const dropPlayer = db.prepare('DELETE FROM player_info WHERE user_id = ?');
+  const getSetting = db.prepare('SELECT value FROM setting WHERE key = ?');
+  const saveSetting = db.prepare('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)');
   const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
   const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
   const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
@@ -129,6 +147,15 @@ export function openStore(file) {
     // Set of the patch notes keys already handled
     patchNotes: () => new Set(getNotes.all().map(row => row.key)),
     markPatchNotes: keys => { for (const key of keys) addNote.run(key, Date.now()); },
+    // [{ userId, activision, platform, twitch }]
+    players: () => getPlayers.all().map(row => ({ ...row })),
+    // { userId, activision, platform, twitch }, or null
+    player: userId => { const row = getPlayer.get(userId); return row ? { ...row } : null; },
+    savePlayer: (userId, { activision, platform, twitch = null }) => { savePlayer.run(userId, activision, platform, twitch, Date.now()); },
+    // true if they had info to remove
+    dropPlayer: userId => dropPlayer.run(userId).changes > 0,
+    setting: key => getSetting.get(key)?.value ?? null,
+    saveSetting: (key, value) => { saveSetting.run(key, value); },
     close: () => db.close(),
   };
 }

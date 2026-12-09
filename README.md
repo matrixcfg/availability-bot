@@ -108,6 +108,17 @@ A stream that drops and comes back within 3 minutes keeps its post. A post delet
 
 To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
 
+## Player info
+
+`/playerinfo post`, run in a channel such as #player-info, posts a list of everyone's Activision ID, platform and Twitch with an **Add / update my info** button. Anyone can press it: a form opens (only they see it) asking for their Activision ID (`Name#1234567`), platform (PC, PlayStation or Xbox) and Twitch (optional), filled in with what they gave before. The list is grouped by platform and redrawn after every change.
+
+| Command | What it does |
+| --- | --- |
+| `/playerinfo post` | Posts the list here; if it was posted somewhere else, that one is removed |
+| `/playerinfo remove player:@name` | Takes someone off the list |
+
+The list holds about 60 players; past that it counts the rest. The bot needs View Channel, Send Messages and Embed Links there.
+
 ## Patch notes posts
 
 The bot posts new Modern Warfare multiplayer patch notes from [callofduty.com/patchnotes](https://www.callofduty.com/patchnotes) in `PATCHNOTES_CHANNEL_ID`, checking every 30 minutes. Warzone pages are ignored.
@@ -170,8 +181,9 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
 - `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.
+- `playerinfo.mjs` checks the player info form and lays out the list.
 - `lineup.mjs` holds a game's lineup and the add, sub, remove and swap rules.
-- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
+- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list, player info and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs`, `playerinfo.mjs` and `store.mjs`.

@@ -1,7 +1,7 @@
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events, GatewayIntentBits,
-  GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, MessageFlags, PermissionFlagsBits, Routes,
-  SlashCommandBuilder,
+  GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
+  PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
@@ -10,6 +10,7 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, slotIndex, teamSizes, timeLabel, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
+import { platforms, readForm, rosterMessage } from './playerinfo.mjs';
 import { liveMessage, planLive, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -124,6 +125,14 @@ const twitchCommand = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('remove').setDescription('Stop posting for this Twitch channel')
     .addStringOption(option => option.setName('channel').setDescription('Twitch name or link').setRequired(true)))
   .addSubcommand(sub => sub.setName('list').setDescription('Show the Twitch channels the bot posts for'));
+
+const playerInfoCommand = new SlashCommandBuilder()
+  .setName('playerinfo')
+  .setDescription('The player info list: Activision IDs, platforms and Twitch')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('post').setDescription('Post the player info list and its button in this channel (moves it if it is elsewhere)'))
+  .addSubcommand(sub => sub.setName('remove').setDescription("Take someone's info off the list")
+    .addUserOption(option => option.setName('player').setDescription('Whose info to remove').setRequired(true)));
 
 const needed = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
@@ -717,6 +726,78 @@ async function twitchSetup(interaction) {
 }
 
 // Deletes a message, ignoring one that is already gone.
+// Player info: a message listing everyone's Activision ID, platform and Twitch, with a button that opens a form.
+// Anyone can fill in their own; /playerinfo is for leaders. The message's place is kept as 'channelId/messageId'.
+function playerPanel() {
+  const button = new ButtonBuilder().setCustomId('player:edit').setLabel('Add / update my info').setEmoji('🎮').setStyle(ButtonStyle.Primary);
+  return { ...rosterMessage(store.players()), components: [new ActionRowBuilder().addComponents(button)] };
+}
+
+// Redraws the list after a change. Runs one at a time so quick changes in a row cannot draw an older list last.
+function refreshPlayerPanel() {
+  return oneAtATime('player-panel', async () => {
+    const [channelId, messageId] = store.setting('player_panel')?.split('/') ?? [];
+    if (!messageId) return;
+    try {
+      const channel = await client.channels.fetch(channelId);
+      await channel.messages.edit(messageId, playerPanel());
+    } catch (error) {
+      if (!gone.has(error.code)) throw error;
+      console.error('The player info list was deleted. Post it again with /playerinfo post.');
+    }
+  });
+}
+
+function playerForm(saved) {
+  const activision = new TextInputBuilder().setCustomId('activision').setStyle(TextInputStyle.Short)
+    .setPlaceholder('Name#1234567').setMinLength(3).setMaxLength(40).setRequired(true);
+  const twitch = new TextInputBuilder().setCustomId('twitch').setStyle(TextInputStyle.Short)
+    .setPlaceholder('twitch.tv/yourname, or leave blank').setMaxLength(60).setRequired(false);
+  if (saved) activision.setValue(saved.activision);
+  if (saved?.twitch) twitch.setValue('twitch.tv/' + saved.twitch);
+  const platform = new StringSelectMenuBuilder().setCustomId('platform').setPlaceholder('PC, PlayStation or Xbox')
+    .setRequired(true).addOptions(platforms.map(each => ({ label: each, value: each, default: saved?.platform === each })));
+  return new ModalBuilder().setCustomId('player:form').setTitle('Player info').addLabelComponents(
+    new LabelBuilder().setLabel('Activision ID').setDescription('Your name, #, then the number').setTextInputComponent(activision),
+    new LabelBuilder().setLabel('Platform').setStringSelectMenuComponent(platform),
+    new LabelBuilder().setLabel('Twitch').setDescription('Only if you stream').setTextInputComponent(twitch),
+  );
+}
+
+async function playerFormSent(interaction) {
+  const { info, error } = readForm({
+    activision: interaction.fields.getTextInputValue('activision'),
+    twitch: interaction.fields.getTextInputValue('twitch') ?? '',
+    platform: interaction.fields.getStringSelectValues('platform')[0] ?? '',
+  });
+  if (error) return interaction.reply({ content: error + ' Press the button to try again.', flags: MessageFlags.Ephemeral });
+  store.savePlayer(interaction.user.id, info);
+  await interaction.reply({
+    content: 'Saved: `' + info.activision + '` on ' + info.platform + (info.twitch ? ', streaming at twitch.tv/' + info.twitch : '') + '.',
+    flags: MessageFlags.Ephemeral,
+  });
+  await refreshPlayerPanel();
+}
+
+async function playerInfo(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  if (interaction.options.getSubcommand() === 'remove') {
+    const user = interaction.options.getUser('player');
+    if (!store.dropPlayer(user.id)) return reply('<@' + user.id + '> is not on the list.');
+    await refreshPlayerPanel();
+    return reply('Took <@' + user.id + '> off the list.');
+  }
+  const channel = interaction.channel;
+  const missing = channel.permissionsFor(interaction.guild.members.me)
+    ?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) ?? [];
+  if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
+  const [oldChannel, oldMessage] = store.setting('player_panel')?.split('/') ?? [];
+  const sent = await channel.send(playerPanel());
+  store.saveSetting('player_panel', channel.id + '/' + sent.id);
+  if (oldMessage) await deleteMessage(oldChannel, oldMessage).catch(() => {});
+  return reply('Posted the player info list' + (oldMessage ? ' and removed the old one.' : '.'));
+}
+
 async function deleteMessage(channelId, messageId) {
   try {
     const channel = await client.channels.fetch(channelId);
@@ -850,8 +931,14 @@ client.on(Events.InteractionCreate, interaction => {
     // Anyone can take an open spot or drop out themselves; changing others is /lineup, for leaders.
     label = 'Lineup button';
     run = () => lineupButton(interaction);
+  } else if (interaction.isButton() && interaction.customId === 'player:edit') {
+    label = 'Player info button';
+    run = () => interaction.showModal(playerForm(store.player(interaction.user.id)));
+  } else if (interaction.isModalSubmit() && interaction.customId === 'player:form') {
+    label = 'Player info form';
+    run = () => playerFormSent(interaction);
   } else if (interaction.isChatInputCommand()) {
-    const action = { availability: post, game, lineup, twitch: twitchSetup }[interaction.commandName];
+    const action = { availability: post, game, lineup, playerinfo: playerInfo, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
@@ -875,9 +962,9 @@ client.once(Events.ClientReady, async ready => {
   try {
     // Replaces the server's whole command list, so commands from older versions disappear.
     await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), twitchCommand.toJSON()],
+      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), twitchCommand.toJSON()],
     });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /twitch.`);
+    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /twitch.`);
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));

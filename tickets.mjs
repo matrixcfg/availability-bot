@@ -3,7 +3,7 @@
 
 export const ticketTextLimit = 1600; // the form's limit, so the opening message stays under Discord's 2000
 
-// The panel's text. who: the leader roles, as they should read ('Leaders or PXL Leaders').
+// The panel's text. who: the leader roles, as they should read ('CBL Leaders or PXL Leaders').
 export function panelText(who) {
   return '## 🎫 Tickets\n'
     + 'Need a leader? Press **Open a ticket** and type your question or issue. It opens a private thread with you and the '

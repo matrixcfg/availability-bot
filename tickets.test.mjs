@@ -19,5 +19,5 @@ test('the longest form still fits in one Discord message', () => {
 });
 
 test('the panel says who a ticket is with', () => {
-  assert.match(panelText('Leaders or PXL Leaders'), /private thread with you and the Leaders or PXL Leaders/);
+  assert.match(panelText('CBL Leaders or PXL Leaders'), /private thread with you and the CBL Leaders or PXL Leaders/);
 });

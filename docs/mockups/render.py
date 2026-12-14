@@ -177,13 +177,13 @@ def lineup_repost():
 def tickets():
     panel = bot_message('Today at 3:50 PM', '<h2>🎫 Tickets</h2>'
                         '<div class="line">Need a leader? Press <b>Open a ticket</b> and type your question or issue.'
-                        ' It opens a private thread with you and the Leaders or PXL Leaders, and whichever leader is free answers you there.</div>'
+                        ' It opens a private thread with you and the CBL Leaders or PXL Leaders, and whichever leader is free answers you there.</div>'
                         '<div class="buttons"><div class="btn blue hover">🎫 Open a ticket</div></div>')
     form = ('<div class="modal"><h3>Open a ticket</h3><label>What do you need?</label>'
             '<div class="field">Can I get added to the PXL roster? I\'ve been subbing for a few weeks</div>'
             '<div class="buttons"><div class="btn grey">Cancel</div><div class="btn blue">Submit</div></div></div>')
     opening = bot_message('Today at 3:52 PM', f'<div class="line">🎫 <b>Ticket from {mention("Rook")}</b> '
-                          '<span class="role">@Leaders</span> <span class="role">@PXL Leaders</span></div>'
+                          '<span class="role">@CBL Leaders</span> <span class="role">@PXL Leaders</span></div>'
                           f'<div class="sub">Private: {mention("Rook")} and the leaders. A leader presses <b>I\'ve got this</b> so the others know.</div>'
                           '<div class="quote">Can I get added to the PXL roster? I\'ve been subbing for a few weeks</div>'
                           '<div class="buttons"><div class="btn green off">🙋 Handled by Vex</div><div class="btn grey">🔒 Close ticket</div></div>')

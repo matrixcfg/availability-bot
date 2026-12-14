@@ -21,7 +21,8 @@ import {
 const {
   DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
   CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
-  LEADER_ROLE = 'Leaders, PXL Leaders', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
+  LEADER_ROLE = '1573959138742894642, 1579634602094624851', // CBL Leaders, PXL Leaders
+  TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
   PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE, LINEUP_ROLES = 'R6',
 } = process.env;
 if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
@@ -1139,7 +1140,7 @@ async function playerFormSent(interaction) {
   });
   const forId = interaction.customId.split(':')[2]; // set when a leader is editing someone else
   if (forId && !await isLeader(interaction)) {
-    return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + " can change someone else's info.", flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: 'Only ' + await leaderNames(interaction.guild) + " can change someone else's info.", flags: MessageFlags.Ephemeral });
   }
   const again = forId ? ' Run /playerinfo edit again to fix it.' : ' Press the button to try again.';
   if (error) return interaction.reply({ content: error + again, flags: MessageFlags.Ephemeral });
@@ -1332,6 +1333,10 @@ async function leaderRoleList(guild) {
   }
   return found;
 }
+// The leader roles by name, for messages: 'CBL Leaders or PXL Leaders'.
+async function leaderNames(guild) {
+  return (await leaderRoleList(guild)).map(role => role.name).join(' or ') || 'leaders';
+}
 
 // /tickets post: the panel with its button, in the channel the leader runs it in.
 async function tickets(interaction) {
@@ -1432,7 +1437,7 @@ async function ticketFormSent(interaction) {
 // I've got this: leaders only. The button turns into who has it, and the thread says so.
 async function ticketClaim(interaction) {
   if (!await isLeader(interaction)) {
-    return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + ' can take a ticket.', flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: 'Only ' + await leaderNames(interaction.guild) + ' can take a ticket.', flags: MessageFlags.Ephemeral });
   }
   await interaction.update({ components: ticketButtons(interaction.member?.displayName ?? interaction.user.username) });
   const thread = await client.channels.fetch(interaction.channelId); // private threads are not always cached
@@ -1455,7 +1460,8 @@ async function ticketClose(interaction) {
   console.log('Ticket ' + thread.id + ' closed by ' + interaction.user.id + '.');
 }
 
-// Only members with one of the leader roles (LEADER_ROLE, comma-separated) or Administrator may use the bot.
+// Only members with one of the leader roles (LEADER_ROLE: IDs or names, comma-separated) or Administrator may use the bot.
+// IDs by default, so renaming a role does not lock its members out.
 // A role in the list that the server does not have is skipped.
 const leaderRoles = LEADER_ROLE.split(',').map(each => each.trim()).filter(Boolean);
 // Roles that may be in any league's lineups besides the league's own role: R6, the random 6th.
@@ -1512,7 +1518,7 @@ client.on(Events.InteractionCreate, interaction => {
     label = '/' + interaction.commandName;
     run = async () => {
       if (!await isLeader(interaction)) {
-        return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + ' can use this.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: 'Only ' + await leaderNames(interaction.guild) + ' can use this.', flags: MessageFlags.Ephemeral });
       }
       return action(interaction);
     };

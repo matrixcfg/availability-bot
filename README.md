@@ -100,6 +100,10 @@ Every 5 minutes, until the game starts, the bot also:
 - takes out anyone who has lost those roles, the same way as `/lineup remove` (never when nobody has the league's role: that is taken as a wrong setting);
 - reports in the post, without pinging, anyone in the lineup who takes the game's hour off the availability post or reacts ❌. It does not take them out. Someone added by hand who never reacted to that hour is not reported.
 
+5 to 10 minutes before the start, the bot posts the lineup again in the game's post (`⏰ Game starts in 8 minutes`), pinging the lineup and subs, so nobody has to scroll up past the chat to find it. It is posted once; a game moved with `/lineup move` gets it again before its new time. A test post's repost pings nobody.
+
+![Just before the game, the bot posts the lineup again under the chat](docs/images/lineup-repost.png)
+
 ## Twitch go-live posts
 
 When someone on the list goes live on Twitch, the bot posts it in `TWITCH_CHANNEL_ID`: their name, the stream title, the game, a preview and a **Watch stream** button. If the title or game changes, the post is redrawn. A few minutes after the stream ends, the post is deleted, so the channel shows only who is live now. The bot checks Twitch every minute.
@@ -133,6 +137,16 @@ Discord's phone app can't select text, and its **Copy Text** copies a whole mess
 People who leave the server drop off the list on their own, within 5 minutes. They also come out of the lineups of games still to come, the same way as `/lineup remove` (the first sub moves up), with a line in the post saying so; and a lineup is never picked with someone who has left.
 
 Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. If the server has emojis named `pc`, `playstation` and `xbox`, they are shown in place of the platform names, in the list and in the form's platform menu. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
+
+## Tickets
+
+`/tickets post`, run in a text channel members can see, posts an **Open a ticket** button. Anyone who needs a leader presses it and types their question or issue in a form. The bot opens a private thread in that channel, named after them (never what it is about), adds them and everyone with a leader role (`LEADER_ROLE`), and pings the leader roles with what they wrote. The rest of the server cannot see it, but anyone with Administrator or Manage Threads in that channel can: Discord shows them every private thread. In NØX that is also the Cannabear, FLAiR, Kuma, Sog and `Pack` roles, and the Sapphire and Green-bot bots.
+
+Whichever leader is free presses **I've got this**: the button turns into *Handled by* their name and the thread says they have it, so the other leaders know. The member and the leaders talk in the thread. Either the member or a leader presses **Close ticket**, which locks and archives the thread (it is never deleted, so leaders can read it back). Sending the form again while a ticket is still open adds to that ticket instead of opening another.
+
+![Opening a ticket: the button, the form, then the private thread where a leader takes it](docs/images/tickets.png)
+
+What members write is only posted in their ticket: the bot does not save it or write it to its log. In the ticket's channel the bot needs View Channel, Send Messages, Create Private Threads, Send Messages in Threads and Manage Threads; members need Send Messages in Threads to answer in their ticket (`/tickets post` warns if @everyone does not have it).
 
 ## Patch notes posts
 
@@ -198,8 +212,9 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.
 - `playerinfo.mjs` checks the player info form and lays out the list.
-- `lineup.mjs` holds a game's lineup and the add, sub, remove and swap rules.
+- `lineup.mjs` holds a game's lineup and the add, sub, remove and swap rules, and says when to repost it before the game.
+- `tickets.mjs` writes the ticket panel and messages.
 - `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list, player info and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs`, `playerinfo.mjs` and `store.mjs`.
+`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs`, `playerinfo.mjs`, `tickets.mjs` and `store.mjs`.

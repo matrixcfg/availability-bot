@@ -68,6 +68,17 @@ STYLE = """
           border-radius: 8px; padding: 10px 14px; margin-top: 8px; min-width: 260px; }
   .file-icon { font-size: 26px; }
   .file .size { color: #949ba4; font-size: 12px; }
+  .blue { background: #5865f2; }
+  .btn.off { opacity: .55; }
+  .quote { border-left: 4px solid #4e5058; padding-left: 10px; margin-top: 8px; }
+  .modal { background: #313338; border: 1px solid #1e1f22; border-radius: 8px; width: 440px; padding: 16px;
+           box-shadow: 0 8px 24px rgba(0, 0, 0, .4); margin: 0 0 18px 54px; }
+  .modal h3 { margin: 0 0 14px; font-size: 20px; color: #f2f3f5; }
+  .modal label { font-size: 12px; font-weight: 700; color: #b5bac1; text-transform: uppercase; letter-spacing: .02em; }
+  .field { background: #1e1f22; border-radius: 4px; padding: 10px; margin-top: 8px; min-height: 84px; font-size: 14px; color: #dbdee1; }
+  .modal .buttons { justify-content: flex-end; margin-top: 14px; }
+  .step { color: #f0b232; font-weight: 700; font-size: 12px; letter-spacing: .05em; margin: 4px 0 10px; }
+  .private { color: #949ba4; font-size: 13px; margin: -8px 0 14px; }
 </style>
 """
 
@@ -150,6 +161,41 @@ def lineup_command():
     return page(f'<div class="hint">Leaders run /lineup inside the game\'s post.</div>{menu}{bar}<div style="height:18px"></div>{reply}')
 
 
+def lineup_repost():
+    chat = (person_message('Flux', 'FL', 'Today at 9:44 PM', '<div class="line">who has the callouts for hotel</div>')
+            + person_message('Echo', 'EC', 'Today at 9:46 PM', '<div class="line">same as last week, we hold B</div>')
+            + person_message('Drift', 'DR', 'Today at 9:48 PM', '<div class="line">on in 5</div>'))
+    lines = ''.join(f'<div class="line">{NUMBERS[i]} {mention(p)}</div>' for i, p in enumerate(['Ace', 'Blaze', 'Gale', 'Drift', 'Echo', 'Flux']))
+    repost = bot_message('Today at 9:51 PM', '<div class="line">⏰ <b>Game starts <span class="stamp">in 9 minutes</span></b>'
+                         ' (<span class="stamp">10:00 PM</span>). The lineup:</div><div style="height:10px"></div>'
+                         f'{lines}<div style="height:10px"></div><div class="line">🔄 {mention("Halo")}</div>')
+    return page('<div class="title"><span class="tag">#schedule-lineup</span>NØX vs 5* 12/12 @ 10pm ET</div>'
+                '<div class="hint">…the lineup post is far above, past all the chat…</div>'
+                + chat + '<div class="divider"></div>' + repost)
+
+
+def tickets():
+    panel = bot_message('Today at 3:50 PM', '<h2>🎫 Tickets</h2>'
+                        '<div class="line">Need a leader? Press <b>Open a ticket</b> and type your question or issue.'
+                        ' It opens a private thread with you and the Leaders or PXL Leaders, and whichever leader is free answers you there.</div>'
+                        '<div class="buttons"><div class="btn blue hover">🎫 Open a ticket</div></div>')
+    form = ('<div class="modal"><h3>Open a ticket</h3><label>What do you need?</label>'
+            '<div class="field">Can I get added to the PXL roster? I\'ve been subbing for a few weeks</div>'
+            '<div class="buttons"><div class="btn grey">Cancel</div><div class="btn blue">Submit</div></div></div>')
+    opening = bot_message('Today at 3:52 PM', f'<div class="line">🎫 <b>Ticket from {mention("Rook")}</b> '
+                          '<span class="role">@Leaders</span> <span class="role">@PXL Leaders</span></div>'
+                          f'<div class="sub">Private: {mention("Rook")} and the leaders. A leader presses <b>I\'ve got this</b> so the others know.</div>'
+                          '<div class="quote">Can I get added to the PXL roster? I\'ve been subbing for a few weeks</div>'
+                          '<div class="buttons"><div class="btn green off">🙋 Handled by Vex</div><div class="btn grey">🔒 Close ticket</div></div>')
+    claimed = bot_message('Today at 3:55 PM', f'<div class="line">🙋 {mention("Vex")} has this one.</div>')
+    answer = person_message('Vex', 'VX', 'Today at 3:56 PM', '<div class="line">yep, adding you now. Welcome to PXL</div>')
+    return page('<div class="step">1 · PRESS OPEN A TICKET</div>' + panel
+                + '<div class="step">2 · TYPE YOUR QUESTION OR ISSUE</div>' + form
+                + '<div class="step">3 · A PRIVATE THREAD OPENS, AND THE LEADERS ARE PINGED</div>'
+                + '<div class="title"><span class="tag">🔒 private thread</span>Ticket · Rook</div>'
+                + opening + claimed + answer)
+
+
 def render(name, html):
     source = MOCKUPS / (name + '.html')
     source.write_text(html, encoding='utf-8')
@@ -185,6 +231,8 @@ def main():
     render('game-command', game_command())
     render('lineup-post', lineup_post(PLAYERS[:5] + [None], ['Gale', 'Halo']))
     render('lineup-command', lineup_command())
+    render('lineup-repost', lineup_repost())
+    render('tickets', tickets())
 
     # The buttons, step by step: someone takes the open spot, then a starter drops out and a sub moves up.
     start = PLAYERS[:5] + [None]

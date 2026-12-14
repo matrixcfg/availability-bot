@@ -3,13 +3,14 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, newLineup, openSpots, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
+import { addPlayer, addSub, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
+import { followUpText, openingText, panelText, ticketName, ticketTextLimit } from './tickets.mjs';
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
@@ -139,6 +140,12 @@ const playerInfoCommand = new SlashCommandBuilder()
     .addUserOption(option => option.setName('player').setDescription('Whose info to change').setRequired(true)))
   .addSubcommand(sub => sub.setName('remove').setDescription("Take someone's info off the list")
     .addUserOption(option => option.setName('player').setDescription('Whose info to remove').setRequired(true)));
+
+const ticketsCommand = new SlashCommandBuilder()
+  .setName('tickets')
+  .setDescription('Tickets: members talk to the leaders privately')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('post').setDescription('Post the Open a ticket button in this channel. Tickets open as private threads here'));
 
 // Long-press (or right-click) a person or their message, then Apps: their player info, one piece per message, so
 // it can be copied on a phone. For everyone, like the list itself.
@@ -1036,6 +1043,30 @@ async function takeOut(thread, change) {
   console.log('Lineup ' + thread.name + ': ' + result.note.replace(/<@\d+>/g, 'someone'));
 }
 
+// Reposts each lineup in its thread 5 to 10 minutes before the game (the check runs every 5 minutes), so it does
+// not have to be found above the chat. Pings the players and subs, except on a test post.
+async function remindLineups() {
+  for (const threadId of store.liveLineups()) {
+    const saved = store.lineup(threadId);
+    const start = gameStart(saved);
+    if (!reminderDue(saved, start, Date.now())) continue;
+    try {
+      const thread = await client.channels.fetch(threadId);
+      const players = [...saved.spots, ...saved.subs].filter(Boolean);
+      const unix = Math.floor(start / 1000);
+      await thread.send({
+        content: '⏰ **Game starts <t:' + unix + ':R>** (<t:' + unix + ':t>). The lineup:\n\n' + renderLineup(saved),
+        allowedMentions: { parse: [], users: saved.quiet ? [] : players },
+      });
+      store.saveLineup(threadId, { ...store.lineup(threadId), reminded: start });
+      console.log('Lineup ' + thread.name + ': reposted before the game.');
+    } catch (error) {
+      if (gone.has(error.code)) continue; // the post was deleted: the follower check drops it
+      console.error('Could not repost lineup ' + threadId + ':', error.message);
+    }
+  }
+}
+
 // Everyone in the server: a Map of member ID to their role IDs.
 async function members(pick = member => member.roles) {
   const here = new Map();
@@ -1285,6 +1316,145 @@ async function checkPatchNotes() {
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 
+// Tickets. A member presses Open a ticket on the panel, types their question or issue, and gets a private thread in the
+// panel's channel with every leader added and pinged. A leader presses I've got this so the others know, and
+// either side closes it (locked and archived, never deleted). What members type is never stored or logged.
+// Open tickets are kept as settings 'ticket:<member>' = thread and 'ticket-thread:<thread>' = member.
+const ticketNeeds = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.CreatePrivateThreads,
+  PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads];
+
+// The leader roles the server has: [Role].
+async function leaderRoleList(guild) {
+  const found = [];
+  for (const setting of leaderRoles) {
+    const role = await findRole(guild, setting).catch(() => null);
+    if (role) found.push(role);
+  }
+  return found;
+}
+
+// /tickets post: the panel with its button, in the channel the leader runs it in.
+async function tickets(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const channel = interaction.channel;
+  if (channel?.type !== ChannelType.GuildText) return reply('Tickets need a normal text channel: private threads open in it.');
+  const missing = channel.permissionsFor(interaction.guild.members.me)?.missing(ticketNeeds) ?? ticketNeeds;
+  if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
+  const everyone = channel.permissionsFor(interaction.guild.roles.everyone);
+  const roles = await leaderRoleList(interaction.guild);
+  const button = new ButtonBuilder().setCustomId('ticket:open').setLabel('Open a ticket').setEmoji('🎫').setStyle(ButtonStyle.Primary);
+  await channel.send({ content: panelText(roles.map(role => role.name).join(' or ') || 'leaders'),
+    components: [new ActionRowBuilder().addComponents(button)] });
+  return reply('Posted the ticket button.' + (everyone.has(PermissionFlagsBits.SendMessagesInThreads) ? ''
+    : '\n⚠️ @everyone cannot Send Messages in Threads here, so members will not be able to answer in their tickets.'));
+}
+
+function ticketForm() {
+  const text = new TextInputBuilder().setCustomId('text').setStyle(TextInputStyle.Paragraph).setRequired(true)
+    .setMaxLength(ticketTextLimit).setPlaceholder('Your question or issue. It goes to the leaders in a private thread.');
+  return new ModalBuilder().setCustomId('ticket:form').setTitle('Open a ticket').addLabelComponents(
+    new LabelBuilder().setLabel('What do you need?').setTextInputComponent(text));
+}
+
+// The member's ticket that is still open, or null (it was closed, or deleted by hand).
+async function openTicket(userId) {
+  const threadId = store.setting('ticket:' + userId);
+  if (!threadId) return null;
+  const thread = await client.channels.fetch(threadId).catch(error => {
+    if (gone.has(error.code)) return null;
+    throw error;
+  });
+  if (thread?.isThread() && !thread.locked) return thread;
+  forgetTicket(userId, threadId);
+  return null;
+}
+
+function forgetTicket(userId, threadId) {
+  store.dropSetting('ticket:' + userId);
+  store.dropSetting('ticket-thread:' + threadId);
+}
+
+function ticketButtons(claimedBy = null) {
+  return [new ActionRowBuilder().addComponents(
+    claimedBy
+      ? new ButtonBuilder().setCustomId('ticket:claimed').setLabel(('Handled by ' + claimedBy).slice(0, 80)).setEmoji('🙋')
+        .setStyle(ButtonStyle.Success).setDisabled(true)
+      : new ButtonBuilder().setCustomId('ticket:claim').setLabel("I've got this").setEmoji('🙋').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('ticket:close').setLabel('Close ticket').setEmoji('🔒').setStyle(ButtonStyle.Secondary),
+  )];
+}
+
+// The form was sent: a new private thread, or more words in the member's ticket that is still open.
+async function ticketFormSent(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const text = interaction.fields.getTextInputValue('text');
+  const user = interaction.user;
+  const existing = await openTicket(user.id);
+  if (existing) {
+    if (existing.archived) await existing.setArchived(false);
+    await existing.send({ content: followUpText(user.id, text), allowedMentions: { parse: [] } });
+    return interaction.editReply('Added that to your open ticket: ' + existing.url);
+  }
+  const channel = interaction.channel;
+  if (channel?.type !== ChannelType.GuildText) throw new Error('Tickets can only open in a text channel.');
+  const roles = await leaderRoleList(interaction.guild);
+  const thread = await channel.threads.create({
+    name: ticketName(interaction.member?.displayName ?? user.username),
+    type: ChannelType.PrivateThread,
+    invitable: false,
+    autoArchiveDuration: 10080, // a week of quiet before it drops out of the thread list
+  });
+  const ids = new Set(roles.map(role => role.id));
+  let leaders = [];
+  try {
+    await thread.members.add(user.id);
+    // Everyone with a leader role is added, so the role ping reaches them in a thread they could not see otherwise.
+    // Best effort: a leader who cannot be added still has the ping, and Manage Threads shows them the thread.
+    leaders = await members().then(here => [...here.entries()].filter(([id, has]) => id !== user.id && has.some(role => ids.has(role))),
+      error => { console.error('Could not list the leaders for a ticket:', error.message); return []; });
+    for (const [id] of leaders) await thread.members.add(id).catch(error => console.error('Could not add a leader to a ticket:', error.message));
+    await thread.send({
+      content: openingText(user.id, [...ids], text),
+      components: ticketButtons(),
+      allowedMentions: { parse: [], roles: [...ids] },
+    });
+  } catch (error) {
+    // Never leave a ticket nobody was told about: remove it, so sending the form again starts clean.
+    await thread.delete().catch(deleteError => console.error('Could not remove a half-opened ticket:', deleteError.message));
+    throw error;
+  }
+  store.saveSetting('ticket:' + user.id, thread.id); // only once the leaders have it
+  store.saveSetting('ticket-thread:' + thread.id, user.id);
+  console.log('Ticket opened by ' + user.id + ' (' + leaders.length + ' leaders added).');
+  return interaction.editReply('Your ticket is open: ' + thread.url + '\nIt is a private thread with the leaders. A leader will answer you there.');
+}
+
+// I've got this: leaders only. The button turns into who has it, and the thread says so.
+async function ticketClaim(interaction) {
+  if (!await isLeader(interaction)) {
+    return interaction.reply({ content: 'Only ' + leaderRoles.join(' or ') + ' can take a ticket.', flags: MessageFlags.Ephemeral });
+  }
+  await interaction.update({ components: ticketButtons(interaction.member?.displayName ?? interaction.user.username) });
+  const thread = await client.channels.fetch(interaction.channelId); // private threads are not always cached
+  await thread.send({ content: '🙋 <@' + interaction.user.id + '> has this one.', allowedMentions: { parse: [] } });
+  console.log('Ticket ' + interaction.channelId + ' taken by ' + interaction.user.id + '.');
+}
+
+// Close ticket: the member who opened it, or a leader. Locked and archived, so it stays for the leaders to read back.
+async function ticketClose(interaction) {
+  const thread = await client.channels.fetch(interaction.channelId); // private threads are not always cached
+  const owner = store.setting('ticket-thread:' + thread.id);
+  if (interaction.user.id !== owner && !await isLeader(interaction)) {
+    return interaction.reply({ content: 'Only the person who opened this ticket or a leader can close it.', flags: MessageFlags.Ephemeral });
+  }
+  await interaction.update({ components: [] });
+  await thread.send({ content: '🔒 Closed by <@' + interaction.user.id + '>. Need more help? Open a new ticket.', allowedMentions: { parse: [] } });
+  if (owner) forgetTicket(owner, thread.id);
+  await thread.setLocked(true);
+  await thread.setArchived(true);
+  console.log('Ticket ' + thread.id + ' closed by ' + interaction.user.id + '.');
+}
+
 // Only members with one of the leader roles (LEADER_ROLE, comma-separated) or Administrator may use the bot.
 // A role in the list that the server does not have is skipped.
 const leaderRoles = LEADER_ROLE.split(',').map(each => each.trim()).filter(Boolean);
@@ -1324,8 +1494,20 @@ client.on(Events.InteractionCreate, interaction => {
   } else if (interaction.isModalSubmit() && interaction.customId.startsWith('player:form')) {
     label = 'Player info form';
     run = () => playerFormSent(interaction);
+  } else if (interaction.isButton() && interaction.customId === 'ticket:open') {
+    label = 'Ticket button';
+    run = () => interaction.showModal(ticketForm()); // first, within 3 seconds: an open ticket is found once it is sent
+  } else if (interaction.isModalSubmit() && interaction.customId === 'ticket:form') {
+    label = 'Ticket form';
+    run = () => ticketFormSent(interaction);
+  } else if (interaction.isButton() && interaction.customId === 'ticket:claim') {
+    label = 'Ticket claim';
+    run = () => ticketClaim(interaction);
+  } else if (interaction.isButton() && interaction.customId === 'ticket:close') {
+    label = 'Ticket close';
+    run = () => ticketClose(interaction);
   } else if (interaction.isChatInputCommand()) {
-    const action = { availability: post, game, lineup, playerinfo: playerInfo, twitch: twitchSetup }[interaction.commandName];
+    const action = { availability: post, game, lineup, playerinfo: playerInfo, tickets, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
@@ -1338,7 +1520,8 @@ client.on(Events.InteractionCreate, interaction => {
     return;
   }
   run().catch(error => {
-    console.error(label + ' failed:', error);
+    // Only the message for tickets: a full Discord error carries the request, which can hold what the member wrote.
+    console.error(label + ' failed:', label.startsWith('Ticket') ? error.message : error);
     const content = 'That did not finish: ' + error.message;
     (interaction.deferred ? interaction.editReply(content) : interaction.reply({ content, flags: MessageFlags.Ephemeral }))
       .catch(replyError => console.error('Could not report the failure:', replyError.message));
@@ -1349,16 +1532,17 @@ client.once(Events.ClientReady, async ready => {
   try {
     // Replaces the server's whole command list, so commands from older versions disappear.
     await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), twitchCommand.toJSON(),
-        playerInfoUserCommand.toJSON(), playerInfoMessageCommand.toJSON()],
+      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), ticketsCommand.toJSON(),
+        twitchCommand.toJSON(), playerInfoUserCommand.toJSON(), playerInfoMessageCommand.toJSON()],
     });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /twitch, and Player info under Apps.`);
+    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /tickets, /twitch, and Player info under Apps.`);
     // Redrawn at start, so a list posted by an older version gets its current buttons.
     refreshPlayerPanel().catch(error => console.error('Could not redraw the player info list:', error.message));
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));
+      await remindLineups().catch(error => console.error('Lineup repost failed:', error));
       await syncTwitch().catch(error => console.error('Twitch sync failed:', error.message));
     };
     check();

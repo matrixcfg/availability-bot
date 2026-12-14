@@ -21,10 +21,12 @@ test('lineups are saved per post and can be replaced or dropped', () => {
   const store = openStore(':memory:');
   assert.equal(store.lineup('t'), null);
   store.saveLineup('t', { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom' });
-  assert.deepEqual(store.lineup('t'), { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom', quiet: false, watch: null });
+  assert.deepEqual(store.lineup('t'), { spots: ['a', null], subs: ['s'], head: 'top', foot: 'bottom', quiet: false, watch: null, reminded: null });
   store.saveLineup('t', { spots: ['a', 'b'], subs: [], head: 'top', foot: 'bottom', quiet: true });
   assert.deepEqual(store.lineup('t').spots, ['a', 'b']);
   assert.equal(store.lineup('t').quiet, true);
+  store.saveLineup('t', { ...store.lineup('t'), reminded: 12345 });
+  assert.equal(store.lineup('t').reminded, 12345);
   store.dropLineup('t');
   assert.equal(store.lineup('t'), null);
   store.close();
@@ -110,6 +112,8 @@ test('player info is saved, replaced and removed', () => {
   assert.equal(store.setting('panel'), null);
   store.saveSetting('panel', 'a/b');
   assert.equal(store.setting('panel'), 'a/b');
+  store.dropSetting('panel');
+  assert.equal(store.setting('panel'), null);
 });
 
 test('liveLineups lists the lineups whose followers are still to be cleared', () => {

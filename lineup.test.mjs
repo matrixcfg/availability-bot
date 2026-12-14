@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { reminderDue, removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -84,4 +84,16 @@ test('watchAvailability reports players who take their hour off, once', () => {
   assert.deepEqual(watch, { seen: ['a', 'b', 'c', 'd'], flagged: ['d'] });
   ({ watch, gone } = watchAvailability(lineup, watch, new Set(['a', 'c'])));
   assert.deepEqual(gone, ['b']);
+});
+
+test('reminderDue is true in the last 10 minutes before the start, once per start time', () => {
+  const start = 1_000_000_000;
+  const minute = 60000;
+  assert.equal(reminderDue({ reminded: null }, start, start - 11 * minute), false);
+  assert.equal(reminderDue({ reminded: null }, start, start - 10 * minute), true);
+  assert.equal(reminderDue({ reminded: null }, start, start - 5 * minute), true);
+  assert.equal(reminderDue({ reminded: start }, start, start - 5 * minute), false);
+  assert.equal(reminderDue({ reminded: start - 60 * minute }, start, start - 5 * minute), true); // the game moved
+  assert.equal(reminderDue({ reminded: null }, start, start), false);
+  assert.equal(reminderDue({ reminded: null }, NaN, start), false);
 });

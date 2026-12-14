@@ -111,3 +111,9 @@ export function watchAvailability(lineup, watch, available) {
   const gone = members.filter(id => seen.has(id) && !available.has(id) && !flagged.includes(id));
   return { watch: { seen: members.filter(id => seen.has(id)), flagged: [...flagged, ...gone] }, gone };
 }
+
+// Whether to repost a lineup in its thread now, so it is easy to find just before the game: from lead (ms) before
+// start until the start, once per start time (a game moved to a new time is reposted again).
+export function reminderDue(saved, start, now, lead = 10 * 60000) {
+  return Number.isFinite(start) && start - lead <= now && now < start && saved.reminded !== start;
+}

@@ -3,7 +3,7 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
+import { addPlayer, addSub, lineupDirectMessage, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -748,7 +748,16 @@ async function changeLineup(interaction, change) {
   const starter = await thread.messages.fetch(thread.id);
   await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
   // Only the member who pressed the button or ran the command sees what changed; the post itself shows everyone.
-  return interaction.reply({ content: result.note, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  await interaction.reply({ content: result.note, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  // Anyone else the change puts in (added by a leader, or a sub moving up) is told by direct message instead of a
+  // ping in the thread. Not on a test post. A member with direct messages turned off is skipped.
+  if (updated.quiet) return;
+  const content = lineupDirectMessage(result.note, thread.name, thread.url);
+  for (const id of result.ping.filter(id => id !== interaction.user.id)) {
+    await client.users.send(id, { content }).catch(error => {
+      if (error.code !== 50007) console.error('Could not message ' + id + ' about a lineup change:', error.message);
+    });
+  }
 }
 
 // The buttons under a lineup post. Anyone can use them for themselves.

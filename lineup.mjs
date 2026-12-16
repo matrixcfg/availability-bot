@@ -77,6 +77,12 @@ export function swapPlayers(lineup, out, into) {
   };
 }
 
+// The direct message a player gets when someone else's change puts them in a spot or on the subs.
+// note: the change's note; title and link: the lineup post's thread.
+export function lineupDirectMessage(note, title, link) {
+  return 'Lineup update for **' + title + '**: ' + note + '\n' + link;
+}
+
 // Takes out everyone not in keep (a Set or Map of member IDs): people who left the server, or lost the team role.
 // Each starter's spot goes to the first sub still in, or is left open. reason says why, in the note.
 // null when there is nobody to take out.

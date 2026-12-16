@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reminderDue, removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
+import { lineupDirectMessage, reminderDue, removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -96,4 +96,9 @@ test('reminderDue is true in the last 10 minutes before the start, once per star
   assert.equal(reminderDue({ reminded: start - 60 * minute }, start, start - 5 * minute), true); // the game moved
   assert.equal(reminderDue({ reminded: null }, start, start), false);
   assert.equal(reminderDue({ reminded: null }, NaN, start), false);
+});
+
+test('a player someone else puts in is told by direct message, with a link to the post', () => {
+  assert.equal(lineupDirectMessage('<@x> is in for spot 5.', 'NØX vs AH 12/15', 'https://discord.com/channels/1/2'),
+    'Lineup update for **NØX vs AH 12/15**: <@x> is in for spot 5.\nhttps://discord.com/channels/1/2');
 });

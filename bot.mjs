@@ -644,7 +644,7 @@ function lineupMessage(saved) {
   };
 }
 
-// Applies a lineup change to a post: saves it, redraws the post, and says what changed in the thread.
+// Applies a lineup change to a post: saves it, redraws the post, and tells the member who made it what changed.
 // change(lineup) returns { lineup, note, ping } or throws an Error with a message for the member.
 // /lineup move: the game moves, and its title, event, calendar links, file and follower clearing go with it.
 async function moveGame(interaction) {
@@ -747,10 +747,8 @@ async function changeLineup(interaction, change) {
   store.saveLineup(thread.id, updated); // saved before any await, so two quick taps cannot both take the same spot
   const starter = await thread.messages.fetch(thread.id);
   await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
-  return interaction.reply({
-    content: result.note,
-    allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping },
-  });
+  // Only the member who pressed the button or ran the command sees what changed; the post itself shows everyone.
+  return interaction.reply({ content: result.note, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
 }
 
 // The buttons under a lineup post. Anyone can use them for themselves.

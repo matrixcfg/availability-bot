@@ -92,7 +92,7 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 
 ![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)
 
-Each change redraws the post and says what changed in the thread, pinging only whoever just got a spot or was added as a sub. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
+Each change redraws the post, and only the member who pressed the button or ran the command gets a note saying what changed, so the thread stays clear. Nobody is pinged for it. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
 Only members with the league's role (`CBL_ROLE` or `PXL_ROLE`) or one of `LINEUP_ROLES` (`R6`) can be in a lineup: the buttons and `/lineup add`, `sub` and `swap` refuse anyone else, while **Drop out** and `/lineup remove` work for anyone.
 

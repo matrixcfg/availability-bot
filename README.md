@@ -1,5 +1,7 @@
 # Roll Call
 
+**[Add Roll Call to your server →](SETUP.md)**
+
 Roll Call is a Discord bot that posts a team's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games, posts when members go live on Twitch, and posts Modern Warfare multiplayer patch notes.
 
 The pictures below are mockups with made-up names. `python docs/mockups/render.py` redraws them (it needs Microsoft Edge and Pillow).
@@ -181,15 +183,7 @@ Keep the process running: besides answering commands, it posts and clears the av
 
 ### Adding it to a server
 
-1. Invite it: **[Add Roll Call to a server](https://discord.com/oauth2/authorize?client_id=1574167891765624842&scope=bot+applications.commands&permissions=26757646511168)**. The link asks for View Channels, Send Messages, Send Messages in Threads, Create Private Threads, Manage Threads, Manage Messages, Embed Links, Attach Files, Read Message History, Add Reactions, Mention Everyone (to ping a role that is not mentionable), Create Expressions (to add the 11 and 12 emojis), Create Events and Manage Events. Private channels (like schedule-lineups forums) need the bot added to them too.
-2. Someone with Manage Server runs `/setup show`, then:
-   - `/setup team` for the team name in game titles (`NØX vs 5*`) and the time zone games are in. Defaults: the server's name and `America/New_York`.
-   - `/setup league` once per league: its name (like `CBL`), the forum its lineup posts go in, its players' role, and optionally its availability channel. Run it again with the same name to change a league; `/setup remove-league` removes one.
-   - `/setup leaders` to add the roles that may use `/game`, `/lineup`, `/availability`, `/playerinfo`, `/tickets` and `/twitch`. Members with Manage Server can always use them.
-   - `/setup lineup-role` for roles that can be in every league's lineups besides each league's own (like `R6`).
-   - `/setup twitch` and `/setup patchnotes` for the channel (and optional role to ping) of go-live posts and patch notes. Leaving the channel out turns them off.
-3. Discord only shows the leader commands to members with Manage Messages, and `/setup` to members with Manage Server, until you change that under Server Settings → Integrations.
-4. For the 11 and 12 reactions, the bot adds emojis named `keycap_11` and `keycap_12` (from `assets/`) to a server that does not have them, when a league with an availability channel is set up or the first week goes up. Without Create Expressions it cannot, and uses 🕚 and 🕛 instead.
+**[SETUP.md](SETUP.md)** walks a server admin through it: inviting the bot, letting it into private channels, `/setup`, the optional extras, and what to do when something doesn't work. Point people there.
 
 ## Settings
 

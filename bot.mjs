@@ -55,7 +55,7 @@ const emojiAssets = new URL('./assets/', import.meta.url);
 const emojiTried = new Set(); // servers the bot already tried adding them to since it started, so it asks once
 async function addKeycapEmojis(guild, available) {
   if (emojiTried.has(guild.id)) return;
-  emojiTried.add(guild.id);
+  emojiTried.add(guild.id); // also without the permission: /setup league clears it, to try again once it is given
   const me = await guild.members.fetchMe();
   if (!me.permissions.any([PermissionFlagsBits.CreateGuildExpressions, PermissionFlagsBits.ManageGuildExpressions])) return;
   for (const name of Object.keys(slotFallback)) {
@@ -207,6 +207,14 @@ const needed = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
   PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory,
 ];
+
+// Missing permissions (from permissionsFor().missing()) as Discord's menus name them. In a forum some have other names.
+const shownNames = { ViewChannel: 'View Channel', SendMessages: 'Send Messages', SendMessagesInThreads: 'Send Messages in Threads',
+  CreatePrivateThreads: 'Create Private Threads', ManageThreads: 'Manage Threads', EmbedLinks: 'Embed Links', AttachFiles: 'Attach Files',
+  ReadMessageHistory: 'Read Message History', AddReactions: 'Add Reactions' };
+const forumNames = { SendMessages: 'Create Posts', SendMessagesInThreads: 'Send Messages in Posts', ManageThreads: 'Manage Posts' };
+const permissionList = (missing, channel) => missing
+  .map(name => (channel?.type === ChannelType.GuildForum && forumNames[name]) || shownNames[name] || name).join(', ');
 
 async function post(interaction) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
@@ -1252,7 +1260,7 @@ async function playerInfo(interaction) {
   const channel = interaction.channel;
   const missing = channel.permissionsFor(interaction.guild.members.me)
     ?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) ?? [];
-  if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
+  if (missing.length) return reply('I need ' + permissionList(missing, channel) + ' in this channel.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const old = panelPlace(interaction.guildId);
   await oneAtATime('player-panel:' + interaction.guildId, async () => {
@@ -1454,7 +1462,7 @@ async function tickets(interaction) {
   const channel = interaction.channel;
   if (channel?.type !== ChannelType.GuildText) return reply('Tickets need a normal text channel: private threads open in it.');
   const missing = channel.permissionsFor(interaction.guild.members.me)?.missing(ticketNeeds) ?? ticketNeeds;
-  if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
+  if (missing.length) return reply('I need ' + permissionList(missing, channel) + ' in this channel.');
   const everyone = channel.permissionsFor(interaction.guild.roles.everyone);
   const roles = await leaderRoleList(interaction.guild);
   const button = new ButtonBuilder().setCustomId('ticket:open').setLabel('Open a ticket').setEmoji('🎫').setStyle(ButtonStyle.Primary);
@@ -1594,8 +1602,10 @@ async function setup(interaction) {
     return reply(said + '\n\n' + describe(next));
   };
   const me = await guild.members.fetchMe();
-  const canPost = (channel, extra = []) => channel.permissionsFor(me)?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, ...extra]) ?? [];
-  const warn = missing => (missing.length ? '\n⚠️ The bot still needs ' + missing.join(', ') + ' there.' : '');
+  const canPost = (channel, extra = []) => ({ channel,
+    missing: channel.permissionsFor(me)?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, ...extra]) ?? ['ViewChannel'] });
+  const warn = ({ channel, missing }) => (missing.length
+    ? '\n⚠️ The bot still needs ' + permissionList(missing, channel) + ' in <#' + channel.id + '>. Add Roll Call to that channel\'s permissions.' : '');
 
   if (sub === 'show') {
     if (!configOf(guild.id)) store.saveConfig(guild.id, config);
@@ -1619,9 +1629,12 @@ async function setup(interaction) {
       return reply(error.message);
     }
     const name = findLeague(next, interaction.options.getString('name', true)).name;
-    const problems = warn(canPost(forum, [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads, PermissionFlagsBits.AttachFiles]))
-      + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages])) : '');
-    if (availability) await reactions(guild).catch(() => {}); // adds the 11 and 12 emojis now, before the first week goes up
+    const problems = warn(canPost(forum, [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory]))
+      + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory])) : '');
+    if (availability) { // adds the 11 and 12 emojis now, before the first week goes up; running it again tries again
+      emojiTried.delete(guild.id);
+      await reactions(guild).catch(() => {});
+    }
     return save(next, 'Saved **' + name + '**.' + (availability ? ' Its availability week goes up on Saturdays at noon.' : '') + problems);
   }
   if (sub === 'remove-league') {

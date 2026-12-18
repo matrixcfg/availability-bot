@@ -6,6 +6,7 @@ import {
 import { addPlayer, addSub, lineupDirectMessage, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
@@ -46,9 +47,27 @@ const zoneOf = guild => configOf(guild.id ?? guild)?.timezone ?? defaultTimezone
 // One reaction per hour from 7 PM to midnight, then "can't make it".
 // Each entry is a standard emoji, a server emoji pasted as <:name:id>, or just a server emoji's name.
 // 7️⃣ 8️⃣ 9️⃣ 🔟 are standard. There is no standard 11 or 12: the default uses server emojis named keycap_11 and
-// keycap_12 when the server has them, and the 🕚 and 🕛 clock faces when it does not.
+// keycap_12. A server without them gets them added from assets/ (the bot needs Create Expressions for that), and
+// until it has them the 🕚 and 🕛 clock faces stand in.
 const defaultSlots = ['7️⃣', '8️⃣', '9️⃣', '🔟', 'keycap_11', 'keycap_12', '❌'];
 const slotFallback = { keycap_11: '🕚', keycap_12: '🕛' };
+const emojiAssets = new URL('./assets/', import.meta.url);
+const emojiTried = new Set(); // servers the bot already tried adding them to since it started, so it asks once
+async function addKeycapEmojis(guild, available) {
+  if (emojiTried.has(guild.id)) return;
+  emojiTried.add(guild.id);
+  const me = await guild.members.fetchMe();
+  if (!me.permissions.any([PermissionFlagsBits.CreateGuildExpressions, PermissionFlagsBits.ManageGuildExpressions])) return;
+  for (const name of Object.keys(slotFallback)) {
+    if (available.some(emoji => emoji.name === name)) continue;
+    try {
+      await guild.emojis.create({ attachment: fileURLToPath(new URL(name + '.png', emojiAssets)), name });
+      console.log('Added the ' + name + ' emoji to ' + guild.name + '.');
+    } catch (error) {
+      console.error('Could not add the ' + name + ' emoji to ' + guild.name + ':', error.message);
+    }
+  }
+}
 
 // Turns the server's entries into what message.react accepts. Server emojis are looked up first,
 // so a wrong name or id is reported before anything is posted.
@@ -58,7 +77,11 @@ async function reactions(guild) {
   const pasted = /^<a?:\w+:(\d+)>$/;
   const named = /^[\x21-\x7e]+$/; // plain text, so not a standard emoji
   if (!slots.some(slot => pasted.test(slot) || named.test(slot))) return slots;
-  const available = await guild.emojis.fetch();
+  let available = await guild.emojis.fetch();
+  if (!custom && Object.keys(slotFallback).some(name => !available.some(emoji => emoji.name === name)) && !emojiTried.has(guild.id)) {
+    await addKeycapEmojis(guild, available);
+    available = await guild.emojis.fetch();
+  }
   return slots.map(slot => {
     const id = pasted.exec(slot)?.[1];
     if (!id && !named.test(slot)) return slot;
@@ -1598,6 +1621,7 @@ async function setup(interaction) {
     const name = findLeague(next, interaction.options.getString('name', true)).name;
     const problems = warn(canPost(forum, [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads, PermissionFlagsBits.AttachFiles]))
       + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages])) : '');
+    if (availability) await reactions(guild).catch(() => {}); // adds the 11 and 12 emojis now, before the first week goes up
     return save(next, 'Saved **' + name + '**.' + (availability ? ' Its availability week goes up on Saturdays at noon.' : '') + problems);
   }
   if (sub === 'remove-league') {

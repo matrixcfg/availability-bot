@@ -1,9 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
 
 // Remembers which lineup posts still need their followers cleared, so a restart does not lose them.
-// file is a path, or ':memory:' in tests.
-export function openStore(file) {
+// file is a path, or ':memory:' in tests. home: the server the bot served before it served many (DISCORD_GUILD_ID),
+// so the player info, Twitch channels and settings it kept then are moved to that server.
+export function openStore(file, { home = null } = {}) {
   const db = new DatabaseSync(file);
+  const columns = table => db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name);
+  // Moving what was kept before servers into home runs as one transaction: stopped half way, nothing has changed.
+  const old = ['twitch_streamer', 'player_info'].filter(table => columns(table).length && !columns(table).includes('guild_id'));
+  if (old.length && !home) {
+    throw new Error('bot.db is from before the bot served many servers. Set DISCORD_GUILD_ID to the server it belonged to, so its '
+      + old.join(' and ') + ' move there.');
+  }
+  db.exec('BEGIN');
   db.exec(`CREATE TABLE IF NOT EXISTS unfollow (
     thread_id TEXT PRIMARY KEY,
     due INTEGER NOT NULL,          -- when to clear it, in ms since 1970
@@ -60,30 +69,42 @@ export function openStore(file) {
     WHERE channel_id = ? AND monday >= ? AND message_id IS NOT NULL ORDER BY monday, kind`);
   const getOldNudges =db.prepare('SELECT message_id AS messageId FROM availability_nudge WHERE channel_id = ? AND monday < ? AND message_id IS NOT NULL');
   const dropOldNudges = db.prepare('DELETE FROM availability_nudge WHERE channel_id = ? AND monday < ?');
-  // The Twitch channels whose go-live posts the bot makes, and each one's current live post.
+  // The Twitch channels whose go-live posts each server's bot makes, and each one's current live post there.
+  // Kept per server: two servers can follow the same channel, each with its own post.
   db.exec(`CREATE TABLE IF NOT EXISTS twitch_streamer (
-    user_id TEXT PRIMARY KEY,      -- Twitch's ID for the channel; the login can change
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,         -- Twitch's ID for the channel; the login can change
     login TEXT NOT NULL,
     name TEXT NOT NULL,            -- the display name
     avatar TEXT,
     message_id TEXT,               -- the live post, null when there is none
     stream_id TEXT,                -- the stream it was posted for
     shown TEXT,                    -- the title and game it shows
-    offline_since INTEGER          -- when the stream went missing, in ms since 1970
+    offline_since INTEGER,         -- when the stream went missing, in ms since 1970
+    synced INTEGER NOT NULL DEFAULT 0, -- 1 for a channel that came from player info, 0 for one added by /twitch
+    PRIMARY KEY (guild_id, user_id)
   )`);
-  // 1 for a channel that came from player info, so it goes again when no player gives it; 0 for one added by /twitch.
-  if (!db.prepare('PRAGMA table_info(twitch_streamer)').all().some(column => column.name === 'synced')) {
-    db.exec('ALTER TABLE twitch_streamer ADD COLUMN synced INTEGER NOT NULL DEFAULT 0');
+  // From before servers: one list, with no server column. Moved to home.
+  if (old.includes('twitch_streamer')) {
+    const synced = columns('twitch_streamer').includes('synced') ? 'synced' : '0';
+    db.exec('ALTER TABLE twitch_streamer RENAME TO twitch_streamer_old');
+    db.exec(`CREATE TABLE twitch_streamer (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, login TEXT NOT NULL, name TEXT NOT NULL,
+      avatar TEXT, message_id TEXT, stream_id TEXT, shown TEXT, offline_since INTEGER, synced INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (guild_id, user_id))`);
+    db.prepare(`INSERT INTO twitch_streamer SELECT ?, user_id, login, name, avatar, message_id, stream_id, shown, offline_since, ` + synced
+      + ' FROM twitch_streamer_old').run(home);
+    db.exec('DROP TABLE twitch_streamer_old');
   }
   const twitchColumns = 'user_id AS userId, login, name, avatar, message_id AS messageId, stream_id AS streamId, shown, offline_since AS offlineSince, synced';
-  const getStreamers = db.prepare('SELECT ' + twitchColumns + ' FROM twitch_streamer ORDER BY login');
-  const addStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, 0)
-    ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar, synced = 0`);
+  const getStreamers = db.prepare('SELECT ' + twitchColumns + ' FROM twitch_streamer WHERE guild_id = ? ORDER BY login');
+  const getAllStreamers = db.prepare('SELECT DISTINCT user_id AS userId FROM twitch_streamer');
+  const addStreamer = db.prepare(`INSERT INTO twitch_streamer (guild_id, user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, ?, 0)
+    ON CONFLICT (guild_id, user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar, synced = 0`);
   // From player info: a channel already on the list keeps how it got there.
-  const syncStreamer = db.prepare(`INSERT INTO twitch_streamer (user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, 1)
-    ON CONFLICT (user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar`);
-  const setLive = db.prepare('UPDATE twitch_streamer SET message_id = ?, stream_id = ?, shown = ?, offline_since = ? WHERE user_id = ?');
-  const dropStreamer = db.prepare('DELETE FROM twitch_streamer WHERE user_id = ?');
+  const syncStreamer = db.prepare(`INSERT INTO twitch_streamer (guild_id, user_id, login, name, avatar, synced) VALUES (?, ?, ?, ?, ?, 1)
+    ON CONFLICT (guild_id, user_id) DO UPDATE SET login = excluded.login, name = excluded.name, avatar = excluded.avatar`);
+  const setLive = db.prepare('UPDATE twitch_streamer SET message_id = ?, stream_id = ?, shown = ?, offline_since = ? WHERE guild_id = ? AND user_id = ?');
+  const dropStreamer = db.prepare('DELETE FROM twitch_streamer WHERE guild_id = ? AND user_id = ?');
   // The patch notes pages and dated updates already handled, so each is posted once.
   db.exec(`CREATE TABLE IF NOT EXISTS patch_note (
     key TEXT PRIMARY KEY,          -- 'page:<path>' or 'update:<path>#<date>'
@@ -92,21 +113,47 @@ export function openStore(file) {
   const getNotes = db.prepare('SELECT key FROM patch_note');
   const addNote = db.prepare('INSERT OR IGNORE INTO patch_note (key, handled) VALUES (?, ?)');
   // Each member's player info from the form, and the message that lists everyone.
-  db.exec(`CREATE TABLE IF NOT EXISTS player_info (
-    user_id TEXT PRIMARY KEY,
+  // Each server keeps its own list: a member of two servers can be on both.
+  const playerTable = `(
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     activision TEXT NOT NULL,      -- as Name#1234567
     platform TEXT NOT NULL,        -- 'PC', 'PlayStation' or 'Xbox'
     twitch TEXT,                   -- Twitch login, null if they do not stream
-    updated INTEGER NOT NULL       -- when, in ms since 1970
-  )`);
+    updated INTEGER NOT NULL,      -- when, in ms since 1970
+    PRIMARY KEY (guild_id, user_id)
+  )`;
+  db.exec('CREATE TABLE IF NOT EXISTS player_info ' + playerTable);
+  if (old.includes('player_info')) { // from before servers: moved to home
+    db.exec('ALTER TABLE player_info RENAME TO player_info_old');
+    db.exec('CREATE TABLE player_info ' + playerTable);
+    db.prepare('INSERT INTO player_info SELECT ?, user_id, activision, platform, twitch, updated FROM player_info_old').run(home);
+    db.exec('DROP TABLE player_info_old');
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS setting (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   )`);
-  const getPlayers = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info ORDER BY activision');
-  const getPlayer = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info WHERE user_id = ?');
-  const savePlayer = db.prepare('INSERT OR REPLACE INTO player_info (user_id, activision, platform, twitch, updated) VALUES (?, ?, ?, ?, ?)');
-  const dropPlayer = db.prepare('DELETE FROM player_info WHERE user_id = ?');
+  // Settings from before servers, keyed without one: the player list's place and members' open tickets.
+  // One already moved (an older version ran again since) keeps the newer value.
+  if (home) {
+    db.prepare("UPDATE OR IGNORE setting SET key = 'player_panel:' || ? WHERE key = 'player_panel'").run(home);
+    db.prepare("UPDATE OR IGNORE setting SET key = 'ticket:' || ? || ':' || substr(key, 8) WHERE key GLOB 'ticket:[0-9]*' AND key NOT GLOB 'ticket:*:*'").run(home);
+    db.exec("DELETE FROM setting WHERE key = 'player_panel' OR (key GLOB 'ticket:[0-9]*' AND key NOT GLOB 'ticket:*:*')");
+  }
+  db.exec('COMMIT');
+  // Each server's setup from /setup, as JSON (config.mjs).
+  db.exec(`CREATE TABLE IF NOT EXISTS guild_config (
+    guild_id TEXT PRIMARY KEY,
+    config TEXT NOT NULL
+  )`);
+  const getConfig = db.prepare('SELECT config FROM guild_config WHERE guild_id = ?');
+  const getConfigs = db.prepare('SELECT guild_id AS guildId, config FROM guild_config');
+  const saveConfig = db.prepare('INSERT OR REPLACE INTO guild_config (guild_id, config) VALUES (?, ?)');
+  const getPlayers = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info WHERE guild_id = ? ORDER BY activision');
+  const getPlayer = db.prepare('SELECT user_id AS userId, activision, platform, twitch FROM player_info WHERE guild_id = ? AND user_id = ?');
+  const savePlayer = db.prepare('INSERT OR REPLACE INTO player_info (guild_id, user_id, activision, platform, twitch, updated) VALUES (?, ?, ?, ?, ?, ?)');
+  const dropPlayer = db.prepare('DELETE FROM player_info WHERE guild_id = ? AND user_id = ?');
   const getSetting = db.prepare('SELECT value FROM setting WHERE key = ?');
   const saveSetting = db.prepare('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)');
   const dropSetting = db.prepare('DELETE FROM setting WHERE key = ?');
@@ -158,27 +205,36 @@ export function openStore(file) {
     // The user IDs a nudge messaged directly, as a Set
     nudgeDms: (channelId, monday, kind) => new Set(getDms.all(channelId, monday, kind).map(row => row.userId)),
     saveNudgeDm: (channelId, monday, kind, userId) => { saveDm.run(channelId, monday, kind, userId); },
-    // [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince }], by login
+    // A server's list: [{ userId, login, name, avatar, messageId, streamId, shown, offlineSince, synced }], by login.
     // synced is true for a channel that came from player info
-    streamers: () => getStreamers.all().map(row => ({ ...row, synced: row.synced === 1 })),
-    // Adds a channel, or updates its login, name and picture if it is already there.
-    addStreamer: ({ userId, login, name, avatar = null }) => { addStreamer.run(userId, login, name, avatar); },
+    streamers: guildId => getStreamers.all(guildId).map(row => ({ ...row, synced: row.synced === 1 })),
+    // The Twitch IDs any server follows, once each
+    allStreamers: () => getAllStreamers.all().map(row => row.userId),
+    // Adds a channel to a server's list, or updates its login, name and picture if it is already there.
+    addStreamer: (guildId, { userId, login, name, avatar = null }) => { addStreamer.run(guildId, userId, login, name, avatar); },
     // The same, for a channel from player info
-    syncStreamer: ({ userId, login, name, avatar = null }) => { syncStreamer.run(userId, login, name, avatar); },
-    setLive: (userId, { messageId = null, streamId = null, shown = null, offlineSince = null }) => {
-      setLive.run(messageId, streamId, shown, offlineSince, userId);
+    syncStreamer: (guildId, { userId, login, name, avatar = null }) => { syncStreamer.run(guildId, userId, login, name, avatar); },
+    setLive: (guildId, userId, { messageId = null, streamId = null, shown = null, offlineSince = null }) => {
+      setLive.run(messageId, streamId, shown, offlineSince, guildId, userId);
     },
-    dropStreamer: userId => { dropStreamer.run(userId); },
+    dropStreamer: (guildId, userId) => { dropStreamer.run(guildId, userId); },
     // Set of the patch notes keys already handled
     patchNotes: () => new Set(getNotes.all().map(row => row.key)),
     markPatchNotes: keys => { for (const key of keys) addNote.run(key, Date.now()); },
-    // [{ userId, activision, platform, twitch }]
-    players: () => getPlayers.all().map(row => ({ ...row })),
+    // A server's list: [{ userId, activision, platform, twitch }]
+    players: guildId => getPlayers.all(guildId).map(row => ({ ...row })),
     // { userId, activision, platform, twitch }, or null
-    player: userId => { const row = getPlayer.get(userId); return row ? { ...row } : null; },
-    savePlayer: (userId, { activision, platform, twitch = null }) => { savePlayer.run(userId, activision, platform, twitch, Date.now()); },
+    player: (guildId, userId) => { const row = getPlayer.get(guildId, userId); return row ? { ...row } : null; },
+    savePlayer: (guildId, userId, { activision, platform, twitch = null }) => {
+      savePlayer.run(guildId, userId, activision, platform, twitch, Date.now());
+    },
     // true if they had info to remove
-    dropPlayer: userId => dropPlayer.run(userId).changes > 0,
+    dropPlayer: (guildId, userId) => dropPlayer.run(guildId, userId).changes > 0,
+    // A server's setup (config.mjs), or null before /setup
+    config: guildId => { const row = getConfig.get(guildId); return row ? JSON.parse(row.config) : null; },
+    // [{ guildId, config }]: every server that has one
+    configs: () => getConfigs.all().map(row => ({ guildId: row.guildId, config: JSON.parse(row.config) })),
+    saveConfig: (guildId, config) => { saveConfig.run(guildId, JSON.stringify(config)); },
     setting: key => getSetting.get(key)?.value ?? null,
     saveSetting: (key, value) => { saveSetting.run(key, value); },
     dropSetting: key => { dropSetting.run(key); },

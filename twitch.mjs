@@ -16,9 +16,9 @@ export function twitchApi(clientId, clientSecret, fetchImpl = fetch) {
     if (!response.ok) throw new Error('Twitch refused the client ID and secret (' + response.status + '). Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.');
     token = (await response.json()).access_token;
   }
-  async function get(path, key, values) {
+  async function get(path, key, values, extra = '') {
     if (!values.length) return [];
-    const url = 'https://api.twitch.tv/helix/' + path + '?' + values.map(value => key + '=' + encodeURIComponent(value)).join('&');
+    const url = 'https://api.twitch.tv/helix/' + path + '?' + extra + values.map(value => key + '=' + encodeURIComponent(value)).join('&');
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!token) await newToken();
       const response = await fetchImpl(url, { headers: { 'Client-Id': clientId, Authorization: 'Bearer ' + token } });
@@ -31,8 +31,9 @@ export function twitchApi(clientId, clientSecret, fetchImpl = fetch) {
   return {
     // [{ id, login, display_name, profile_image_url }] for the logins that exist
     users: logins => get('users', 'login', logins),
-    // [{ id, user_id, title, game_name, started_at, thumbnail_url }] for those of the user IDs that are live (at most 100)
-    streams: userIds => get('streams', 'user_id', userIds),
+    // [{ id, user_id, title, game_name, started_at, thumbnail_url }] for those of the user IDs that are live (at most 100).
+    // first=100: Twitch answers 20 at a time otherwise, and anyone past 20 would look offline.
+    streams: userIds => get('streams', 'user_id', userIds, 'first=100&'),
   };
 }
 

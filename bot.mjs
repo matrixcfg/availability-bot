@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ApplicationCommandType, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, ContextMenuCommandBuilder, Events, GatewayIntentBits,
+  ActionRowBuilder, ApplicationCommandType, AttachmentBuilder, InteractionContextType, ButtonBuilder, ButtonStyle, ChannelType, Client, ContextMenuCommandBuilder, Events, GatewayIntentBits,
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
@@ -10,6 +10,9 @@ import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
+import {
+  defaultTimezone, describe, dropLeague, findLeague, fromEnv, leagueOfForum, newConfig, saveLeague, validTimezone, withRole, withoutRole,
+} from './config.mjs';
 import { followUpText, openingText, panelText, ticketName, ticketTextLimit } from './tickets.mjs';
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
@@ -18,31 +21,40 @@ import {
   addDays, comingWeek, heading, mondayOf, nudgeDue, rotation, today, weekDays, weekText,
 } from './week.mjs';
 
-const {
-  DISCORD_TOKEN, DISCORD_GUILD_ID, POLL_TIMEZONE = 'America/New_York', SLOT_EMOJIS, TEAM_NAME = 'NØX',
-  CBL_FORUM_ID, CBL_ROLE, CBL_AVAILABILITY_ID, PXL_FORUM_ID, PXL_ROLE, PXL_AVAILABILITY_ID, DATA_DIR = 'data',
-  LEADER_ROLE = '1573959138742894642, 1579634602094624851', // CBL Leaders, PXL Leaders
-  TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, TWITCH_CHANNEL_ID, TWITCH_ROLE,
-  PATCHNOTES_CHANNEL_ID, PATCHNOTES_ROLE, LINEUP_ROLES = 'R6',
-} = process.env;
-if (!DISCORD_TOKEN || !/^\d{17,20}$/.test(DISCORD_GUILD_ID ?? '')) {
-  throw new Error('Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env.');
+const { DISCORD_TOKEN, DISCORD_GUILD_ID, DATA_DIR = 'data', TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET } = process.env;
+if (!DISCORD_TOKEN) throw new Error('Set DISCORD_TOKEN in .env.');
+// The one server the bot served before each server had its own /setup: its .env settings become that server's setup.
+if (DISCORD_GUILD_ID && !/^\d{17,20}$/.test(DISCORD_GUILD_ID)) throw new Error('DISCORD_GUILD_ID must be a server ID.');
+
+// Go-live posts need both the Twitch app's ID and secret; without them /setup says Twitch posts are not available.
+const twitch = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET ? twitchApi(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET) : null;
+const hour = 3600000;
+const gameLength = 2 * hour; // how long the Discord event says a game lasts
+const unfollowAfter = 4 * hour; // after the start time, everyone is removed from the lineup post
+
+mkdirSync(DATA_DIR, { recursive: true });
+const store = openStore(join(DATA_DIR, 'bot.db'), { home: DISCORD_GUILD_ID || null });
+if (DISCORD_GUILD_ID && !store.config(DISCORD_GUILD_ID)) {
+  store.saveConfig(DISCORD_GUILD_ID, fromEnv(process.env));
+  console.log('Moved the .env settings into the setup of server ' + DISCORD_GUILD_ID + '. From now on, change them with /setup.');
 }
-new Intl.DateTimeFormat('en-US', { timeZone: POLL_TIMEZONE }); // fail at startup on a bad timezone
+
+// A server's setup (config.mjs), or null for a server that has not run /setup. Read fresh each time: /setup can change it.
+const configOf = guildId => store.config(guildId);
+const zoneOf = guild => configOf(guild.id ?? guild)?.timezone ?? defaultTimezone;
 
 // One reaction per hour from 7 PM to midnight, then "can't make it".
 // Each entry is a standard emoji, a server emoji pasted as <:name:id>, or just a server emoji's name.
-const slots = SLOT_EMOJIS
-  ? SLOT_EMOJIS.split(',').map(emoji => emoji.trim())
-  // 7️⃣ 8️⃣ 9️⃣ 🔟 are standard. There is no standard 11 or 12, so those are server emojis with these names.
-  : ['7️⃣', '8️⃣', '9️⃣', '🔟', 'keycap_11', 'keycap_12', '❌'];
-if (slots.length !== 7 || slots.some(emoji => !emoji)) {
-  throw new Error('SLOT_EMOJIS needs 7 comma-separated emojis: 7, 8, 9, 10, 11, 12 and unavailable.');
-}
+// 7️⃣ 8️⃣ 9️⃣ 🔟 are standard. There is no standard 11 or 12: the default uses server emojis named keycap_11 and
+// keycap_12 when the server has them, and the 🕚 and 🕛 clock faces when it does not.
+const defaultSlots = ['7️⃣', '8️⃣', '9️⃣', '🔟', 'keycap_11', 'keycap_12', '❌'];
+const slotFallback = { keycap_11: '🕚', keycap_12: '🕛' };
 
-// Turns the configured entries into what message.react accepts. Server emojis are looked up first,
+// Turns the server's entries into what message.react accepts. Server emojis are looked up first,
 // so a wrong name or id is reported before anything is posted.
 async function reactions(guild) {
+  const custom = configOf(guild.id)?.slots;
+  const slots = custom?.length === 7 ? custom : defaultSlots;
   const pasted = /^<a?:\w+:(\d+)>$/;
   const named = /^[\x21-\x7e]+$/; // plain text, so not a standard emoji
   if (!slots.some(slot => pasted.test(slot) || named.test(slot))) return slots;
@@ -51,31 +63,11 @@ async function reactions(guild) {
     const id = pasted.exec(slot)?.[1];
     if (!id && !named.test(slot)) return slot;
     const found = id ? available.get(id) : available.find(emoji => emoji.name === slot);
-    if (!found) throw new Error('This server has no emoji matching ' + slot + '. Check SLOT_EMOJIS.');
-    return found; // the emoji itself: react needs its name as well as its id
+    if (found) return found; // the emoji itself: react needs its name as well as its id
+    if (!custom && slotFallback[slot]) return slotFallback[slot];
+    throw new Error('This server has no emoji matching ' + slot + '.');
   });
 }
-
-// The leagues /game can schedule for: the forum each one's game posts go in, the role pinged in them,
-// and the channel holding that league's /availability posts, used to list who said they can play.
-const leagues = {
-  CBL: { forum: CBL_FORUM_ID, role: CBL_ROLE, availability: CBL_AVAILABILITY_ID },
-  PXL: { forum: PXL_FORUM_ID, role: PXL_ROLE, availability: PXL_AVAILABILITY_ID },
-};
-for (const [league, { forum, availability }] of Object.entries(leagues)) {
-  if (forum && !/^\d{17,20}$/.test(forum)) throw new Error(league + '_FORUM_ID must be a channel ID.');
-  if (availability && !/^\d{17,20}$/.test(availability)) throw new Error(league + '_AVAILABILITY_ID must be a channel ID.');
-}
-if (PATCHNOTES_CHANNEL_ID && !/^\d{17,20}$/.test(PATCHNOTES_CHANNEL_ID)) throw new Error('PATCHNOTES_CHANNEL_ID must be a channel ID.');
-if (TWITCH_CHANNEL_ID && !/^\d{17,20}$/.test(TWITCH_CHANNEL_ID)) throw new Error('TWITCH_CHANNEL_ID must be a channel ID.');
-// Go-live posts need both the Twitch app's ID and secret; without them /twitch says how to set it up.
-const twitch = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET ? twitchApi(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET) : null;
-const hour = 3600000;
-const gameLength = 2 * hour; // how long the Discord event says a game lasts
-const unfollowAfter = 4 * hour; // after the start time, everyone is removed from the lineup post
-
-mkdirSync(DATA_DIR, { recursive: true });
-const store = openStore(join(DATA_DIR, 'bot.db'));
 
 const availabilityCommand = new SlashCommandBuilder()
   .setName('availability')
@@ -91,12 +83,12 @@ const gameCommand = new SlashCommandBuilder()
   .setDescription('Schedule a league game: creates a Discord event and opens the lineup post')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addStringOption(option => option.setName('league').setDescription('Which league the game is in').setRequired(true)
-    .addChoices(...Object.keys(leagues).map(league => ({ name: league, value: league }))))
+    .setAutocomplete(true)) // each server's own leagues (/setup league)
   .addStringOption(option => option.setName('opponent').setDescription('The other team, e.g. 5*').setRequired(true)
     .setMaxLength(40))
   .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
   .addStringOption(option => option.setName('time')
-    .setDescription('Eastern time, e.g. 9pm or 12am. 12/9 12am is the midnight that starts 12/9').setRequired(true))
+    .setDescription("The server's time zone, e.g. 9pm or 12am. 12/9 12am is the midnight that starts 12/9").setRequired(true))
   .addStringOption(option => option.setName('size').setDescription('Team size: how many available players go in the lineup')
     .setRequired(true).addChoices(...Object.keys(teamSizes).map(size => ({ name: size, value: size }))))
   .addStringOption(option => option.setName('note').setDescription('Shown in brackets after the opponent, e.g. Chall')
@@ -119,7 +111,7 @@ const lineupCommand = new SlashCommandBuilder()
     .addUserOption(option => option.setName('in').setDescription('Who goes in').setRequired(true)))
   .addSubcommand(sub => sub.setName('move').setDescription('Move this game: the title, event, calendar links and reminders follow')
     .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
-    .addStringOption(option => option.setName('time').setDescription('Eastern time, e.g. 9pm or 10:30pm').setRequired(true)))
+    .addStringOption(option => option.setName('time').setDescription("The server's time zone, e.g. 9pm or 10:30pm").setRequired(true)))
   .addSubcommand(sub => sub.setName('cancel').setDescription('Cancel this game: deletes its event and marks the post cancelled'));
 
 const twitchCommand = new SlashCommandBuilder()
@@ -148,6 +140,41 @@ const ticketsCommand = new SlashCommandBuilder()
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('post').setDescription('Post the Open a ticket button in this channel. Tickets open as private threads here'));
 
+// /setup: for members with Manage Server. Each server sets the bot up for itself; nothing else works until it has.
+const setupCommand = new SlashCommandBuilder()
+  .setName('setup')
+  .setDescription('Set the bot up for this server: team name, leagues, leaders, Twitch and patch notes')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  .addSubcommand(sub => sub.setName('show').setDescription('Show how the bot is set up here'))
+  .addSubcommand(sub => sub.setName('team').setDescription('The team name in game titles, and the time zone games are in')
+    .addStringOption(option => option.setName('name').setDescription('e.g. NØX').setMaxLength(30))
+    .addStringOption(option => option.setName('timezone').setDescription('e.g. America/New_York, America/Chicago, Europe/London')
+      .setAutocomplete(true)))
+  .addSubcommand(sub => sub.setName('league').setDescription('Add a league, or change one: where its lineups and availability go')
+    .addStringOption(option => option.setName('name').setDescription('e.g. CBL').setRequired(true).setMaxLength(20).setAutocomplete(true))
+    .addChannelOption(option => option.setName('forum').setDescription('The forum its lineup posts go in').setRequired(true)
+      .addChannelTypes(ChannelType.GuildForum))
+    .addRoleOption(option => option.setName('role').setDescription('Its players: pinged in lineup posts, and the only ones who can be in them')
+      .setRequired(true))
+    .addChannelOption(option => option.setName('availability')
+      .setDescription('Where its weekly availability goes up (lineups are picked from it)').addChannelTypes(ChannelType.GuildText)))
+  .addSubcommand(sub => sub.setName('remove-league').setDescription('Remove a league (its posts stay)')
+    .addStringOption(option => option.setName('name').setDescription('Which league').setRequired(true).setAutocomplete(true)))
+  .addSubcommand(sub => sub.setName('leaders').setDescription('Add or remove a leader role: leaders can use /game, /lineup and the rest')
+    .addStringOption(option => option.setName('action').setDescription('Add or remove').setRequired(true)
+      .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))
+    .addRoleOption(option => option.setName('role').setDescription('The role').setRequired(true)))
+  .addSubcommand(sub => sub.setName('lineup-role').setDescription("Add or remove a role allowed in every league's lineups, like R6")
+    .addStringOption(option => option.setName('action').setDescription('Add or remove').setRequired(true)
+      .addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }))
+    .addRoleOption(option => option.setName('role').setDescription('The role').setRequired(true)))
+  .addSubcommand(sub => sub.setName('twitch').setDescription('Where go-live posts go (then add streamers with /twitch). No channel turns it off')
+    .addChannelOption(option => option.setName('channel').setDescription('The channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addRoleOption(option => option.setName('ping').setDescription('Role to notify')))
+  .addSubcommand(sub => sub.setName('patchnotes').setDescription('Where Modern Warfare patch notes go. No channel turns them off')
+    .addChannelOption(option => option.setName('channel').setDescription('The channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addRoleOption(option => option.setName('ping').setDescription('Role to notify')));
+
 // Long-press (or right-click) a person or their message, then Apps: their player info, one piece per message, so
 // it can be copied on a phone. For everyone, like the list itself.
 const playerInfoUserCommand = new ContextMenuCommandBuilder().setName('Player info').setType(ApplicationCommandType.User);
@@ -168,12 +195,13 @@ async function post(interaction) {
   if (role && !role.mentionable && !interaction.memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
     return reply('You need Mention Everyone to ping a role that is not mentionable.');
   }
-  const thisWeek = mondayOf(today(POLL_TIMEZONE));
+  const zone = zoneOf(interaction.guild);
+  const thisWeek = mondayOf(today(zone));
   const choice = interaction.options.getString('week');
-  const monday = choice === 'this' ? thisWeek : choice === 'next' ? addDays(thisWeek, 7) : comingWeek(POLL_TIMEZONE);
+  const monday = choice === 'this' ? thisWeek : choice === 'next' ? addDays(thisWeek, 7) : comingWeek(zone);
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const { posted, removed } = await oneAtATime(channel.id,
-    () => syncAvailability(channel, [monday], rotation(POLL_TIMEZONE).keepFrom, role));
+    () => syncAvailability(channel, [monday], rotation(zone).keepFrom, role));
   return interaction.editReply((posted.length ? 'Posted ' : 'Already up in this channel: ') + weekText(monday) + '.'
     + (removed ? ' Removed last week\'s posts.' : ''));
 }
@@ -214,7 +242,7 @@ async function syncAvailability(channel, weeks, keepFrom, role) {
       return slot !== null && slot < 6;
     }),
   }));
-  const plan = planWeeks(records, weeks, keepFrom, today(POLL_TIMEZONE), store.weeks(channel.id));
+  const plan = planWeeks(records, weeks, keepFrom, today(zoneOf(channel.guild)), store.weeks(channel.id));
 
   for (const monday of plan.post) {
     const emojis = await reactions(channel.guild);
@@ -249,39 +277,47 @@ async function syncAvailability(channel, weeks, keepFrom, role) {
   return { posted: plan.post, removed: plan.remove.length };
 }
 
-// Keeps each league's availability channel on schedule: next week goes up Saturday at noon (pinging the
-// league's role) and last week comes down Monday at noon. Run every few minutes; it only acts when something is due.
+// Keeps each server's league availability channels on schedule: next week goes up Saturday at noon (pinging the
+// league's role) and last week comes down Monday at noon, in the server's time zone. Run every few minutes; it only
+// acts when something is due.
 const reported = new Set(); // problems already logged, so a missing permission is not logged every few minutes
 async function rotate() {
-  const { weeks, keepFrom } = rotation(POLL_TIMEZONE);
-  for (const [league, { availability, role: roleSetting }] of Object.entries(leagues)) {
-    if (!availability) continue;
-    try {
-      const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
-      const channel = await guild.channels.fetch(availability);
-      if (!channel?.permissionsFor(await guild.members.fetchMe()).has(needed)) {
-        throw new Error('The bot needs View Channel, Send Messages, Add Reactions and Read Message History in <#' + availability + '>.');
-      }
-      const role = await findRole(guild, roleSetting).catch(() => null);
-      const { posted, removed } = await oneAtATime(channel.id, () => syncAvailability(channel, weeks, keepFrom, role));
-      for (const monday of posted) console.log(league + ' availability posted for ' + weekText(monday) + '.');
-      if (removed) console.log(league + ' availability: removed ' + removed + ' old messages.');
-      reported.delete(league);
-      try {
-        const nudged = await oneAtATime(channel.id, () => nudge(channel, role, keepFrom));
-        if (nudged !== null) console.log(league + ' availability nudge: ' + nudged + ' players pinged.');
-        reported.delete(league + ' nudge');
-      } catch (error) {
-        if (!reported.has(league + ' nudge')) {
-          console.error('Could not nudge ' + league + ' players:', error.code === 50001
-            ? 'turn on Server Members Intent for the bot in the Discord Developer Portal.' : error.message);
-        }
-        reported.add(league + ' nudge');
-      }
-    } catch (error) {
-      if (!reported.has(league)) console.error('Could not update ' + league + ' availability:', error.message);
-      reported.add(league);
+  for (const { guildId, config } of store.configs()) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) continue; // the bot is not in that server (any more)
+    const { weeks, keepFrom } = rotation(config.timezone);
+    for (const { name, availability, role: roleSetting } of config.leagues) {
+      if (!availability) continue;
+      await rotateLeague(guild, guild.name + ' ' + name, availability, roleSetting, weeks, keepFrom);
     }
+  }
+}
+
+async function rotateLeague(guild, league, availability, roleSetting, weeks, keepFrom) {
+  try {
+    const channel = await guild.channels.fetch(availability);
+    if (!channel?.permissionsFor(await guild.members.fetchMe()).has(needed)) {
+      throw new Error('The bot needs View Channel, Send Messages, Add Reactions and Read Message History in <#' + availability + '>.');
+    }
+    const role = await findRole(guild, roleSetting).catch(() => null);
+    const { posted, removed } = await oneAtATime(channel.id, () => syncAvailability(channel, weeks, keepFrom, role));
+    for (const monday of posted) console.log(league + ' availability posted for ' + weekText(monday) + '.');
+    if (removed) console.log(league + ' availability: removed ' + removed + ' old messages.');
+    reported.delete(league);
+    try {
+      const nudged = await oneAtATime(channel.id, () => nudge(channel, role, keepFrom));
+      if (nudged !== null) console.log(league + ' availability nudge: ' + nudged + ' players pinged.');
+      reported.delete(league + ' nudge');
+    } catch (error) {
+      if (!reported.has(league + ' nudge')) {
+        console.error('Could not nudge ' + league + ' players:', error.code === 50001
+          ? 'turn on Server Members Intent for the bot in the Discord Developer Portal.' : error.message);
+      }
+      reported.add(league + ' nudge');
+    }
+  } catch (error) {
+    if (!reported.has(league)) console.error('Could not update ' + league + ' availability:', error.message);
+    reported.add(league);
   }
 }
 
@@ -298,7 +334,7 @@ async function weekMessages(channel, monday) {
     });
     if (message) posts.set(message.id, message);
   }
-  for (const id of weekPosts(recent.map(message => dayRecord(message, slotOf)), monday, today(POLL_TIMEZONE))) {
+  for (const id of weekPosts(recent.map(message => dayRecord(message, slotOf)), monday, today(zoneOf(channel.guild)))) {
     posts.set(id, recent.find(message => message.id === id));
   }
   return posts;
@@ -323,7 +359,7 @@ async function reactedTo(channel, posts, monday) {
   const slotOf = await slotReader(channel.guild);
   const days = [];
   for (const message of posts.values()) {
-    const day = postDay(dayRecord(message, slotOf), monday, today(POLL_TIMEZONE));
+    const day = postDay(dayRecord(message, slotOf), monday, today(zoneOf(channel.guild)));
     if (!day) continue;
     const reacted = new Set();
     for (const reaction of message.reactions.cache.values()) {
@@ -336,7 +372,7 @@ async function reactedTo(channel, posts, monday) {
     }
     days.push({ day, reacted });
   }
-  return reactedEveryDay(days, today(POLL_TIMEZONE));
+  return reactedEveryDay(days, today(zoneOf(channel.guild)));
 }
 
 // The member IDs with the role, bots left out. Listing members needs Server Members Intent turned on in the
@@ -368,7 +404,7 @@ async function nudge(channel, role, keepFrom) {
   if (!role) return null;
   await refreshNudges(channel, role, before);
 
-  const due = nudgeDue(POLL_TIMEZONE);
+  const due = nudgeDue(zoneOf(channel.guild));
   if (!due) return null;
   const monday = due.monday.toISOString().slice(0, 10);
   const sent = store.nudges(channel.id, monday);
@@ -398,7 +434,7 @@ const nudgeLooks = new Map(); // nudge message ID -> the reaction counts it was 
 async function refreshNudges(channel, role, keepFrom) {
   for (const { monday, kind, messageId } of store.liveNudges(channel.id, keepFrom)) {
     const posts = await weekMessages(channel, new Date(monday + 'T00:00:00Z'));
-    const look = today(POLL_TIMEZONE).toISOString().slice(0, 10) + ' ' + [...posts.values()].map(post => post.id + ':' + post.reactions.cache.map(r => r.count).join(',')).join(' ');
+    const look = today(zoneOf(channel.guild)).toISOString().slice(0, 10) + ' ' + [...posts.values()].map(post => post.id + ':' + post.reactions.cache.map(r => r.count).join(',')).join(' ');
     if (nudgeLooks.get(messageId) === look) continue;
     const shown = await channel.messages.fetch(messageId).catch(error => {
       if (error.code === 10008) return null; // deleted by hand
@@ -508,7 +544,7 @@ async function availablePlayers(guild, channelId, date, minutes, size, roles) {
     if (found.problem) return none(found.problem);
     const { day, who } = found;
     const out = await who(6);
-    const here = await members();
+    const here = await members(guild.id);
     const team = roles && [...here.values()].some(each => each.includes(roles[0].id)) ? roles : null;
     // Not people who have left, nor anyone without the league's role or R6
     const players = [...await who(index)].filter(id => !out.has(id) && here.has(id)
@@ -529,12 +565,17 @@ async function availablePlayers(guild, channelId, date, minutes, size, roles) {
 // /game: create the Discord event (calendar button and reminder), then the lineup post in that league's forum.
 async function game(interaction) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
-  const league = interaction.options.getString('league', true);
-  const { forum: forumId, role: roleSetting, availability } = leagues[league];
-  if (!forumId) return reply('No forum is set up for ' + league + '. Set ' + league + '_FORUM_ID and restart the bot.');
+  const config = configOf(interaction.guildId);
+  const found = findLeague(config, interaction.options.getString('league', true));
+  if (!found) {
+    return reply(config.leagues.length ? 'There is no league called that here. Pick one of: ' + config.leagues.map(each => each.name).join(', ') + '.'
+      : 'This server has no leagues yet. Someone with Manage Server adds one with `/setup league`.');
+  }
+  const { name: league, forum: forumId, role: roleSetting, availability } = found;
+  const zone = config.timezone;
   let when;
   try {
-    when = resolveGame(interaction.options.getString('date', true), interaction.options.getString('time', true), POLL_TIMEZONE);
+    when = resolveGame(interaction.options.getString('date', true), interaction.options.getString('time', true), zone);
   } catch (error) {
     return reply(error.message);
   }
@@ -549,7 +590,7 @@ async function game(interaction) {
   }
   const forum = await guild.channels.fetch(forumId).catch(() => null);
   if (forum?.type !== ChannelType.GuildForum) {
-    return interaction.editReply('The bot cannot see the ' + league + ' forum. Check ' + league + '_FORUM_ID and that the bot is allowed in that channel.');
+    return interaction.editReply('The bot cannot see the ' + league + ' forum. Check it with `/setup show`, and that the bot is allowed in that channel.');
   }
   if (!forum.permissionsFor(me).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
     PermissionFlagsBits.SendMessagesInThreads])) {
@@ -559,12 +600,12 @@ async function game(interaction) {
   const size = interaction.options.getString('size', true);
   const quiet = interaction.options.getBoolean('test') ?? false;
   const { picked, source } = await availablePlayers(guild, availability, when.evening.date, when.evening.minutes, size,
-    await lineupRoles(guild, league));
+    await lineupRoles(guild, found));
   const lineup = newLineup(teamSizes[size], picked);
 
   const tag = quiet ? '[TEST] ' : '';
-  const matchup = TEAM_NAME + ' vs ' + opponent + (note ? ' (' + note + ')' : '');
-  const title = (tag + gameTitle({ team: TEAM_NAME, opponent, note, ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) }))
+  const matchup = config.team + ' vs ' + opponent + (note ? ' (' + note + ')' : '');
+  const title = (tag + gameTitle({ team: config.team, opponent, note, ...when, zone: zoneLabel(zone, when.start) }))
     .slice(0, 100);
   const unix = Math.floor(when.start.getTime() / 1000);
   const event = await guild.scheduledEvents.create({
@@ -654,7 +695,7 @@ async function moveGame(interaction) {
   if (!saved) return reply('This only works in a lineup post made by /game.');
   let when;
   try {
-    when = resolveGame(interaction.options.getString('date', true), interaction.options.getString('time', true), POLL_TIMEZONE);
+    when = resolveGame(interaction.options.getString('date', true), interaction.options.getString('time', true), zoneOf(thread.guild));
   } catch (error) {
     return reply(error.message);
   }
@@ -696,7 +737,7 @@ async function moveGame(interaction) {
   });
   await interaction.editReply('Moved to <t:' + unix + ':F>.' + (event ? '' : ' (Its Discord event was not found, so only the post changed.)'));
   // Last, and not waited for: Discord allows few renames, and a held one should not hold up the rest.
-  thread.setName(retitle(thread.name, { ...when, zone: zoneLabel(POLL_TIMEZONE, when.start) }))
+  thread.setName(retitle(thread.name, { ...when, zone: zoneLabel(zoneOf(thread.guild), when.start) }))
     .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
 }
 
@@ -760,9 +801,8 @@ async function changeLineup(interaction, change) {
   }
 }
 
-// The buttons under a lineup post. Anyone can use them for themselves.
-// The league a lineup post belongs to, from the forum it is in: 'CBL', 'PXL', or undefined.
-const leagueOf = thread => Object.keys(leagues).find(league => leagues[league].forum && leagues[league].forum === thread?.parentId);
+// The league a lineup post belongs to, from the forum it is in ({ name, forum, role, availability }), or undefined.
+const leagueOf = thread => thread?.guildId && leagueOfForum(configOf(thread.guildId) ?? { leagues: [] }, thread.parentId);
 
 // Why a member cannot be in this post's lineup (they lack the league's role), or null when they can.
 async function notOnTeam(thread, userId) {
@@ -772,16 +812,16 @@ async function notOnTeam(thread, userId) {
   const member = await thread.guild.members.fetch(userId).catch(() => null);
   if (!member) return '<@' + userId + '> is not in the server.';
   return roles.some(role => member.roles.cache.has(role.id)) ? null
-    : '<@' + userId + '> does not have the ' + roleNames(roles) + ' role, so cannot be in a ' + league + ' lineup.';
+    : '<@' + userId + '> does not have the ' + roleNames(roles) + ' role, so cannot be in a ' + league.name + ' lineup.';
 }
 
-// The roles that let a member into a league's lineups: the league's own role first, then the extra ones (R6).
+// The roles that let a member into a league's lineups: the league's own role first, then the server's extra ones (R6).
 // null when the league's role cannot be found, so nothing is checked against a wrong setting.
 async function lineupRoles(guild, league) {
-  const role = await findRole(guild, leagues[league]?.role).catch(() => null);
+  const role = await findRole(guild, league?.role).catch(() => null);
   if (!role) return null;
   const extra = [];
-  for (const setting of extraLineupRoles) {
+  for (const setting of configOf(guild.id)?.lineupRoles ?? []) {
     const found = await findRole(guild, setting).catch(() => null);
     if (found && found.id !== role.id) extra.push(found);
   }
@@ -870,12 +910,14 @@ async function sweep() {
 async function twitchSetup(interaction) {
   const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
   const sub = interaction.options.getSubcommand();
-  const streamers = store.streamers();
+  const guildId = interaction.guildId;
+  const streamers = store.streamers(guildId);
+  const postsIn = configOf(guildId)?.twitch?.channel;
   if (sub === 'list') {
     if (!streamers.length) return reply('No Twitch channels yet. Add one with `/twitch add`.');
     const lines = streamers.map(each => '- [' + each.name + '](<https://www.twitch.tv/' + each.login + '>)'
       + (each.synced ? ' · from player info' : '') + (each.messageId ? ' 🔴 live' : ''));
-    const where = TWITCH_CHANNEL_ID ? 'Go-live posts go in <#' + TWITCH_CHANNEL_ID + '>:' : 'Go-live posts are off until TWITCH_CHANNEL_ID is set:';
+    const where = postsIn ? 'Go-live posts go in <#' + postsIn + '>:' : 'Go-live posts are off until a channel is set with `/setup twitch`:';
     return reply(where + '\n' + lines.join('\n'));
   }
   const login = readLogin(interaction.options.getString('channel', true));
@@ -883,20 +925,20 @@ async function twitchSetup(interaction) {
   if (sub === 'remove') {
     const streamer = streamers.find(each => each.login === login);
     if (!streamer) return reply('**' + login + '** is not on the list.');
-    if (streamer.messageId && TWITCH_CHANNEL_ID) await deleteMessage(TWITCH_CHANNEL_ID, streamer.messageId);
-    store.dropStreamer(streamer.userId);
+    if (streamer.messageId && postsIn) await deleteMessage(postsIn, streamer.messageId);
+    store.dropStreamer(guildId, streamer.userId);
     return reply('Removed **' + streamer.name + '**' + (streamer.messageId ? ', and took down their live post.' : '.'));
   }
-  if (!twitch || !TWITCH_CHANNEL_ID) {
-    return reply('Twitch posts are not set up: TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET and TWITCH_CHANNEL_ID need setting where the bot runs.');
-  }
+  if (!twitch) return reply('Twitch posts are not available: TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET need setting where the bot runs.');
+  if (!postsIn) return reply('Pick the channel for go-live posts first, with `/setup twitch`.');
   if (streamers.length >= 100) return reply('The list is full (100 channels). Remove someone first.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const [user] = await twitch.users([login]);
   if (!user) return interaction.editReply('There is no Twitch channel called **' + login + '**.');
-  store.addStreamer({ userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
-  const problem = await checkLive().then(() => null, error => error.message); // posts now if they are live
-  return interaction.editReply('Added **' + user.display_name + '**. When they go live it is posted in <#' + TWITCH_CHANNEL_ID + '>.'
+  store.addStreamer(guildId, { userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
+  await checkLive().catch(() => {}); // posts now if they are live
+  const problem = liveProblems.get(guildId);
+  return interaction.editReply('Added **' + user.display_name + '**. When they go live it is posted in <#' + postsIn + '>.'
     + (problem ? '\n⚠️ But posting is not working yet: ' + problem : ''));
 }
 
@@ -907,8 +949,7 @@ async function twitchSetup(interaction) {
 // The server emojis named pc, playstation and xbox, shown in place of the platform names: { PC: GuildEmoji }.
 // Looked up each time, so an emoji added or renamed later is picked up without a restart; cached skips the lookup
 // and returns the result straight away, from what the bot already knows.
-function platformEmojis(cached = false) {
-  const guild = client.guilds.cache.get(DISCORD_GUILD_ID);
+function platformEmojis(guild, cached = false) {
   if (cached) return pickPlatformEmojis(guild.emojis.cache);
   return guild.emojis.fetch().then(pickPlatformEmojis);
 }
@@ -922,30 +963,30 @@ function pickPlatformEmojis(emojis) {
   return found;
 }
 
-async function playerPanel() {
-  const emojis = await platformEmojis().catch(() => ({}));
+async function playerPanel(guild) {
+  const emojis = await platformEmojis(guild).catch(() => ({}));
   const icons = Object.fromEntries(Object.entries(emojis).map(([platform, emoji]) => [platform, emoji.toString()]));
   const button = new ButtonBuilder().setCustomId('player:edit').setLabel('Add / update my info').setEmoji('🎮').setStyle(ButtonStyle.Primary);
   const copy = new ButtonBuilder().setCustomId('player:copy').setLabel("Copy someone's info").setEmoji('📋').setStyle(ButtonStyle.Secondary);
-  const messages = rosterMessages(store.players(), icons);
+  const messages = rosterMessages(store.players(guild.id), icons);
   return messages.map((message, index) => ({
     ...message,
     components: index === 0 || index === messages.length - 1 ? [new ActionRowBuilder().addComponents(button, copy)] : [],
   }));
 }
 
-// Where the list is: { channelId, messageIds }, or null before /playerinfo post.
-function panelPlace() {
-  const [channelId, ids] = store.setting('player_panel')?.split('/') ?? [];
+// Where a server's list is: { channelId, messageIds }, or null before /playerinfo post.
+function panelPlace(guildId) {
+  const [channelId, ids] = store.setting('player_panel:' + guildId)?.split('/') ?? [];
   return ids ? { channelId, messageIds: ids.split(',') } : null;
 }
 
 // Redraws the list after a change, adding messages when it outgrows them and removing ones it no longer needs.
 // Runs one at a time so quick changes in a row cannot draw an older list last.
-function refreshPlayerPanel() {
-  syncTwitch().catch(error => console.error('Twitch sync failed:', error.message));
-  return oneAtATime('player-panel', async () => {
-    const place = panelPlace();
+function refreshPlayerPanel(guildId) {
+  syncTwitch(guildId).catch(error => console.error('Twitch sync failed:', error.message));
+  return oneAtATime('player-panel:' + guildId, async () => {
+    const place = panelPlace(guildId);
     if (!place) return;
     let channel;
     try {
@@ -954,7 +995,7 @@ function refreshPlayerPanel() {
       if (!gone.has(error.code)) throw error;
       return console.error('The player info channel was deleted. Post the list again with /playerinfo post.');
     }
-    const messages = await playerPanel();
+    const messages = await playerPanel(channel.guild);
     const ids = [];
     for (const [index, message] of messages.entries()) {
       const id = place.messageIds[index];
@@ -970,7 +1011,7 @@ function refreshPlayerPanel() {
       ids.push((await channel.send({ ...message, content: message.content || null })).id);
     }
     for (const id of place.messageIds.slice(messages.length)) await deleteMessage(channel.id, id);
-    store.saveSetting('player_panel', channel.id + '/' + ids.join(','));
+    store.saveSetting('player_panel:' + guildId, channel.id + '/' + ids.join(','));
   });
 }
 
@@ -998,9 +1039,9 @@ function playerForm(saved, emojis = {}, forUser = null) {
 
 // A lineup's 5-minute check. Anyone who left the server comes out (until the followers are cleared). Before the
 // game starts, anyone without the league's role comes out too, and players who take the game's hour off their
-// availability are reported in the post. here: from members(). days: availability posts already read.
-async function checkLineup(threadId, here, days) {
-  const thread = await client.channels.fetch(threadId);
+// availability are reported in the post. here: from members(), for the thread's server. days: availability posts already read.
+async function checkLineup(thread, here, days) {
+  const threadId = thread.id;
   await takeOut(thread, saved => removeLeavers(saved, here));
   const start = gameStart(store.lineup(threadId));
   const league = leagueOf(thread);
@@ -1013,9 +1054,9 @@ async function checkLineup(threadId, here, days) {
     await takeOut(thread, saved => removeLeavers(saved, team, 'no longer has the ' + roleNames(allowed) + ' role'));
   }
 
-  const channelId = leagues[league].availability;
+  const channelId = league.availability;
   if (!channelId) return;
-  const evening = gameEvening(...Object.values(zonedParts(new Date(start), POLL_TIMEZONE)));
+  const evening = gameEvening(...Object.values(zonedParts(new Date(start), zoneOf(thread.guild))));
   const slot = slotIndex(evening.minutes);
   if (slot === null) return;
   const key = channelId + ' ' + evening.date.toISOString();
@@ -1075,12 +1116,12 @@ async function remindLineups() {
   }
 }
 
-// Everyone in the server: a Map of member ID to their role IDs.
-async function members(pick = member => member.roles) {
+// Everyone in a server: a Map of member ID to their role IDs.
+async function members(guildId, pick = member => member.roles) {
   const here = new Map();
   let after = '0';
   for (;;) {
-    const page = await client.rest.get(Routes.guildMembers(DISCORD_GUILD_ID), { query: new URLSearchParams({ limit: '1000', after }) });
+    const page = await client.rest.get(Routes.guildMembers(guildId), { query: new URLSearchParams({ limit: '1000', after }) });
     for (const member of page) here.set(member.user.id, pick(member));
     if (page.length < 1000) break;
     after = page.at(-1).user.id;
@@ -1089,34 +1130,47 @@ async function members(pick = member => member.roles) {
   return here;
 }
 
-// Takes people who have left the server off the player info list, and checks the lineups of games still to come.
+// Takes people who have left each server off its player info list, and checks the lineups of games still to come.
 // Run with the other checks every 5 minutes.
 async function dropLeavers() {
-  const players = store.players();
-  const threads = store.liveLineups();
-  if (!players.length && !threads.length) return;
-  const here = await members();
-  const days = new Map(); // availability posts read in this check, so each is read once
-  for (const threadId of threads) {
-    await checkLineup(threadId, here, days).catch(error => {
+  const byGuild = new Map(); // server ID -> its lineup posts of games still to come
+  for (const threadId of store.liveLineups()) {
+    const thread = await client.channels.fetch(threadId).catch(error => {
       if (!gone.has(error.code)) console.error('Lineup check for ' + threadId + ' failed:', error.message);
+      return null; // a deleted post is dropped by the follower check
+    });
+    if (thread?.guildId) byGuild.set(thread.guildId, [...(byGuild.get(thread.guildId) ?? []), thread]);
+  }
+  for (const { guildId } of store.configs()) if (!byGuild.has(guildId) && store.players(guildId).length) byGuild.set(guildId, []);
+  for (const [guildId, threads] of byGuild) {
+    if (!client.guilds.cache.has(guildId)) continue;
+    await dropServerLeavers(guildId, threads).catch(error => console.error('Leaver check for server ' + guildId + ' failed:', error.message));
+  }
+}
+
+async function dropServerLeavers(guildId, threads) {
+  const here = await members(guildId);
+  const days = new Map(); // availability posts read in this check, so each is read once
+  for (const thread of threads) {
+    await checkLineup(thread, here, days).catch(error => {
+      if (!gone.has(error.code)) console.error('Lineup check for ' + thread.id + ' failed:', error.message);
     });
   }
-  const leavers = departed(players, here);
+  const leavers = departed(store.players(guildId), here);
   for (const each of leavers) {
-    store.dropPlayer(each.userId);
+    store.dropPlayer(guildId, each.userId);
     console.log('Player info: took ' + each.activision + ' off the list (left the server).');
   }
-  if (leavers.length) await refreshPlayerPanel();
+  if (leavers.length) await refreshPlayerPanel(guildId);
 }
 
 // The copy button: pick lists of everyone on the list. Picking someone sends their info to copy (copyPlayer).
 async function copyPicker(interaction) {
-  const entries = store.players();
+  const entries = store.players(interaction.guildId);
   if (!entries.length) return interaction.reply({ content: 'Nobody is on the list yet.', flags: MessageFlags.Ephemeral });
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   // Players are listed by their name in the server: the bot keeps no member list, so it asks Discord.
-  const named = await members(member => member.nick ?? member.user.global_name ?? member.user.username)
+  const named = await members(interaction.guildId, member => member.nick ?? member.user.global_name ?? member.user.username)
     .catch(error => { console.error('Could not look up names for the copy list:', error.message); return new Map(); });
   const menus = pickerMenus(entries, Object.fromEntries(named));
   if (!menus) return interaction.editReply('The list is too long to pick from. Long-press the person instead, then Apps → **Player info**.');
@@ -1132,10 +1186,10 @@ async function copyPicker(interaction) {
 // One player's block from the list, only to whoever asked, as a message of its own: on a phone, long-press it and
 // Copy Text copies just that player, ready to paste in #roster. Nothing else is in it, so nothing extra is copied.
 async function copyPlayer(interaction, userId) {
-  const entry = store.player(userId);
+  const entry = store.player(interaction.guildId, userId);
   const quiet = { allowedMentions: { parse: [] }, flags: MessageFlags.Ephemeral | MessageFlags.SuppressEmbeds };
   if (!entry) return interaction.reply({ content: '<@' + userId + "> hasn't added their info yet.", ...quiet });
-  const icons = Object.fromEntries(Object.entries(platformEmojis(true)).map(([platform, emoji]) => [platform, emoji.toString()]));
+  const icons = Object.fromEntries(Object.entries(platformEmojis(interaction.guild, true)).map(([platform, emoji]) => [platform, emoji.toString()]));
   await interaction.reply({ content: playerBlock(entry, icons), ...quiet });
 }
 
@@ -1151,12 +1205,12 @@ async function playerFormSent(interaction) {
   }
   const again = forId ? ' Run /playerinfo edit again to fix it.' : ' Press the button to try again.';
   if (error) return interaction.reply({ content: error + again, flags: MessageFlags.Ephemeral });
-  store.savePlayer(forId ?? interaction.user.id, info);
+  store.savePlayer(interaction.guildId, forId ?? interaction.user.id, info);
   await interaction.reply({
     content: (forId ? 'Saved for <@' + forId + '>: `' : 'Saved: `') + info.activision + '` on ' + info.platform + (info.twitch ? ', streaming at twitch.tv/' + info.twitch : '') + '.',
     flags: MessageFlags.Ephemeral,
   });
-  await refreshPlayerPanel();
+  await refreshPlayerPanel(interaction.guildId);
 }
 
 async function playerInfo(interaction) {
@@ -1164,12 +1218,12 @@ async function playerInfo(interaction) {
   if (interaction.options.getSubcommand() === 'edit') {
     const member = interaction.options.getMember('player');
     if (!member) return reply('That person is not in the server.');
-    return interaction.showModal(playerForm(store.player(member.id), platformEmojis(true), member));
+    return interaction.showModal(playerForm(store.player(interaction.guildId, member.id), platformEmojis(interaction.guild, true), member));
   }
   if (interaction.options.getSubcommand() === 'remove') {
     const user = interaction.options.getUser('player');
-    if (!store.dropPlayer(user.id)) return reply('<@' + user.id + '> is not on the list.');
-    await refreshPlayerPanel();
+    if (!store.dropPlayer(interaction.guildId, user.id)) return reply('<@' + user.id + '> is not on the list.');
+    await refreshPlayerPanel(interaction.guildId);
     return reply('Took <@' + user.id + '> off the list.');
   }
   const channel = interaction.channel;
@@ -1177,11 +1231,11 @@ async function playerInfo(interaction) {
     ?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]) ?? [];
   if (missing.length) return reply('I need ' + missing.join(', ') + ' in this channel.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const old = panelPlace();
-  await oneAtATime('player-panel', async () => {
+  const old = panelPlace(interaction.guildId);
+  await oneAtATime('player-panel:' + interaction.guildId, async () => {
     const ids = [];
-    for (const message of await playerPanel()) ids.push((await channel.send({ ...message, content: message.content || null })).id);
-    store.saveSetting('player_panel', channel.id + '/' + ids.join(','));
+    for (const message of await playerPanel(interaction.guild)) ids.push((await channel.send({ ...message, content: message.content || null })).id);
+    store.saveSetting('player_panel:' + interaction.guildId, channel.id + '/' + ids.join(','));
     for (const id of old?.messageIds ?? []) await deleteMessage(old.channelId, id).catch(() => {});
   });
   return interaction.editReply('Posted the player info list' + (old ? ' and removed the old one.' : '.'));
@@ -1191,21 +1245,22 @@ async function playerInfo(interaction) {
 // from player info goes when no player gives it any more (with its live post). Channels added with /twitch stay.
 // Runs with the 5-minute checks and after each player info change.
 const unknownLogins = new Set(); // logins Twitch has no channel for, so they are looked up once, not every check
-function syncTwitch() {
-  return oneAtATime('twitch-sync', async () => {
-    if (!twitch || !TWITCH_CHANNEL_ID) return;
-    const logins = store.players().map(each => each.twitch).filter(Boolean);
-    const { add, drop } = planSync(store.streamers(), logins);
+function syncTwitch(guildId) {
+  return oneAtATime('twitch-sync:' + guildId, async () => {
+    const postsIn = configOf(guildId)?.twitch?.channel;
+    if (!twitch || !postsIn) return;
+    const logins = store.players(guildId).map(each => each.twitch).filter(Boolean);
+    const { add, drop } = planSync(store.streamers(guildId), logins);
     for (const streamer of drop) {
-      if (streamer.messageId) await deleteMessage(TWITCH_CHANNEL_ID, streamer.messageId);
-      store.dropStreamer(streamer.userId);
+      if (streamer.messageId) await deleteMessage(postsIn, streamer.messageId);
+      store.dropStreamer(guildId, streamer.userId);
       console.log('Twitch: removed ' + streamer.name + ' (no longer in player info).');
     }
-    const lookup = add.filter(login => !unknownLogins.has(login)).slice(0, 100 - store.streamers().length);
+    const lookup = add.filter(login => !unknownLogins.has(login)).slice(0, 100 - store.streamers(guildId).length);
     if (!lookup.length) return;
     const found = await twitch.users(lookup);
     for (const user of found) {
-      store.syncStreamer({ userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
+      store.syncStreamer(guildId, { userId: user.id, login: user.login, name: user.display_name, avatar: user.profile_image_url });
       console.log('Twitch: added ' + user.display_name + ' from player info.');
     }
     for (const login of lookup) if (!found.some(user => user.login === login)) unknownLogins.add(login);
@@ -1221,72 +1276,91 @@ async function deleteMessage(channelId, messageId) {
   }
 }
 
-// Posts in TWITCH_CHANNEL_ID when a listed streamer goes live, redraws the post when the title or game changes
-// (and every 10 minutes, for a fresh preview), and deletes it a few minutes after the stream ends. Run every minute.
+// Posts in each server's go-live channel when a streamer on its list goes live, redraws the post when the title or
+// game changes (and every 10 minutes, for a fresh preview), and deletes it a few minutes after the stream ends.
+// Twitch is asked once for everyone any server follows. Run every minute.
 let checkingLive = null;
-const liveFailures = new Set(); // streamers whose post keeps failing, so it is logged once, not every minute
+const liveFailures = new Set(); // 'server streamer' posts that keep failing, so each is logged once, not every minute
+const liveProblems = new Map(); // server ID -> why its go-live posts cannot be made (missing permissions), for /twitch add
 function checkLive() {
   checkingLive ??= updateLive().finally(() => { checkingLive = null; });
   return checkingLive;
 }
 async function updateLive() {
-  if (!twitch || !TWITCH_CHANNEL_ID) return;
-  const streamers = store.streamers();
-  if (!streamers.length) return;
+  if (!twitch) return;
+  const ids = store.allStreamers();
+  if (!ids.length) return;
+  const streams = [];
+  for (let at = 0; at < ids.length; at += 100) streams.push(...await twitch.streams(ids.slice(at, at + 100)));
   const now = Date.now();
-  const actions = planLive(streamers, await twitch.streams(streamers.map(each => each.userId)), now);
+  for (const { guildId, config } of store.configs()) {
+    if (!config.twitch?.channel || !client.guilds.cache.has(guildId)) continue;
+    await updateServerLive(guildId, config.twitch, streams, now).then(() => liveProblems.delete(guildId), error => {
+      if (liveProblems.get(guildId) !== error.message) console.error('Twitch posts for server ' + guildId + ' failed:', error.message);
+      liveProblems.set(guildId, error.message);
+    });
+  }
+}
+
+async function updateServerLive(guildId, { channel: channelId, role: roleSetting }, streams, now) {
+  const streamers = store.streamers(guildId);
+  const actions = planLive(streamers, streams.filter(stream => streamers.some(each => each.userId === stream.user_id)), now);
   if (!actions.length) return;
-  const channel = await client.channels.fetch(TWITCH_CHANNEL_ID);
+  const channel = await client.channels.fetch(channelId);
   const me = await channel.guild.members.fetchMe();
   const can = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
   if (!channel.permissionsFor(me).has(can)) {
-    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + TWITCH_CHANNEL_ID + '>.');
+    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + channelId + '>.');
   }
   for (const { type, streamer, stream } of actions) {
     const keep = { messageId: streamer.messageId, streamId: streamer.streamId, shown: streamer.shown };
+    const failure = guildId + ' ' + streamer.userId;
     try {
       if (type === 'post') {
         if (streamer.messageId) await deleteMessage(channel.id, streamer.messageId); // from an earlier stream
-        const role = await findRole(channel.guild, TWITCH_ROLE).catch(() => null);
+        const role = await findRole(channel.guild, roleSetting).catch(() => null);
         const message = liveMessage(streamer, stream);
         const sent = await channel.send({
           ...message,
           content: (role ? '<@&' + role.id + '> ' : '') + message.content,
           allowedMentions: { roles: role ? [role.id] : [] },
         });
-        store.setLive(streamer.userId, { messageId: sent.id, streamId: stream.id, shown: shownKey(stream, now) });
-        console.log(streamer.name + ' went live: posted.');
+        store.setLive(guildId, streamer.userId, { messageId: sent.id, streamId: stream.id, shown: shownKey(stream, now) });
+        console.log(streamer.name + ' went live: posted in ' + channel.guild.name + '.');
       } else if (type === 'edit') {
         const { content, ...rest } = liveMessage(streamer, stream);
         try {
           await channel.messages.edit(streamer.messageId, rest); // the content, with any role ping, stays as sent
-          store.setLive(streamer.userId, { ...keep, shown: shownKey(stream, now) });
+          store.setLive(guildId, streamer.userId, { ...keep, shown: shownKey(stream, now) });
         } catch (error) {
           if (!gone.has(error.code)) throw error;
-          store.setLive(streamer.userId, { ...keep, messageId: null }); // deleted by hand: leave it gone
+          store.setLive(guildId, streamer.userId, { ...keep, messageId: null }); // deleted by hand: leave it gone
         }
       } else if (type === 'missing') {
-        store.setLive(streamer.userId, { ...keep, offlineSince: now });
+        store.setLive(guildId, streamer.userId, { ...keep, offlineSince: now });
       } else if (type === 'back') {
-        store.setLive(streamer.userId, keep);
+        store.setLive(guildId, streamer.userId, keep);
       } else if (type === 'end') {
         await deleteMessage(channel.id, streamer.messageId);
-        store.setLive(streamer.userId, { streamId: streamer.streamId });
-        console.log(streamer.name + ' went offline: post removed.');
+        store.setLive(guildId, streamer.userId, { streamId: streamer.streamId });
+        console.log(streamer.name + ' went offline: post removed in ' + channel.guild.name + '.');
       }
-      liveFailures.delete(streamer.userId);
+      liveFailures.delete(failure);
     } catch (error) {
-      if (!liveFailures.has(streamer.userId)) console.error('Twitch post for ' + streamer.name + ' (' + type + ') failed:', error.message);
-      liveFailures.add(streamer.userId); // tried again next minute
+      if (!liveFailures.has(failure)) console.error('Twitch post for ' + streamer.name + ' (' + type + ') failed:', error.message);
+      liveFailures.add(failure); // tried again next minute
     }
   }
 }
 
-// Posts new Modern Warfare multiplayer patch notes from callofduty.com in PATCHNOTES_CHANNEL_ID. Run every 30 minutes.
-// Reads the two newest Modern Warfare pages: the current season's, where dated updates are added, and a new one.
+// Posts new Modern Warfare multiplayer patch notes from callofduty.com in each server's patch notes channel.
+// Run every 30 minutes. Reads the two newest Modern Warfare pages: the current season's, where dated updates are
+// added, and a new one. What is new is decided once for all servers, and kept up to date even while no server has
+// patch notes on: a server that turns them on later gets the ones after that, not a backlog.
 async function checkPatchNotes() {
+  const servers = store.configs().filter(({ guildId, config }) => config.patchNotes?.channel && client.guilds.cache.has(guildId));
   const get = async url => {
-    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NOX-patch-notes)' } });
+    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; availability-bot patch notes)' } });
     if (!response.ok) throw new Error(url + ' answered ' + response.status + '.');
     return response.text();
   };
@@ -1302,23 +1376,29 @@ async function checkPatchNotes() {
   // A flood of "new" updates would mean the page changed shape, not that Call of Duty patched ten times:
   // post the newest few and mark the rest handled.
   const sending = posts.slice(-3);
-  store.markPatchNotes(posts.slice(0, -3).map(post => post.key));
-  const channel = await client.channels.fetch(PATCHNOTES_CHANNEL_ID);
+  store.markPatchNotes(posts.map(post => post.key)); // marked first, so a server that fails does not make the others post twice
+  for (const { guildId, config } of servers) {
+    await postPatchNotes(config.patchNotes, sending)
+      .catch(error => console.error('Patch notes for server ' + guildId + ' failed:', error.message));
+  }
+}
+
+async function postPatchNotes({ channel: channelId, role: roleSetting }, sending) {
+  const channel = await client.channels.fetch(channelId);
   const me = await channel.guild.members.fetchMe();
   const can = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
   if (!channel.permissionsFor(me).has(can)) {
-    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + PATCHNOTES_CHANNEL_ID + '>.');
+    throw new Error('The bot needs View Channel, Send Messages and Embed Links in <#' + channelId + '>.');
   }
-  const role = await findRole(channel.guild, PATCHNOTES_ROLE).catch(() => null);
-  for (const { key, path, page, update } of sending) {
+  const role = await findRole(channel.guild, roleSetting).catch(() => null);
+  for (const { path, page, update } of sending) {
     const message = update ? updateMessage(path, page, update) : pageMessage(path, page);
     await channel.send({
       ...message,
       content: (role ? '<@&' + role.id + '> ' : '') + message.content,
       allowedMentions: { roles: role ? [role.id] : [] },
     });
-    store.markPatchNotes([key]);
-    console.log('Patch notes posted: ' + page.title + (update ? ', ' + (update.date ?? 'notes') : '') + '.');
+    console.log('Patch notes posted in ' + channel.guild.name + ': ' + page.title + (update ? ', ' + (update.date ?? 'notes') : '') + '.');
   }
 }
 
@@ -1327,14 +1407,14 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions
 // Tickets. A member presses Open a ticket on the panel, types their question or issue, and gets a private thread in the
 // panel's channel with every leader added and pinged. A leader presses I've got this so the others know, and
 // either side closes it (locked and archived, never deleted). What members type is never stored or logged.
-// Open tickets are kept as settings 'ticket:<member>' = thread and 'ticket-thread:<thread>' = member.
+// Open tickets are kept as settings 'ticket:<server>:<member>' = thread and 'ticket-thread:<thread>' = member.
 const ticketNeeds = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.CreatePrivateThreads,
   PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads];
 
 // The leader roles the server has: [Role].
 async function leaderRoleList(guild) {
   const found = [];
-  for (const setting of leaderRoles) {
+  for (const setting of configOf(guild.id)?.leaders ?? []) {
     const role = await findRole(guild, setting).catch(() => null);
     if (role) found.push(role);
   }
@@ -1369,20 +1449,20 @@ function ticketForm() {
 }
 
 // The member's ticket that is still open, or null (it was closed, or deleted by hand).
-async function openTicket(userId) {
-  const threadId = store.setting('ticket:' + userId);
+async function openTicket(guildId, userId) {
+  const threadId = store.setting('ticket:' + guildId + ':' + userId);
   if (!threadId) return null;
   const thread = await client.channels.fetch(threadId).catch(error => {
     if (gone.has(error.code)) return null;
     throw error;
   });
   if (thread?.isThread() && !thread.locked) return thread;
-  forgetTicket(userId, threadId);
+  forgetTicket(guildId, userId, threadId);
   return null;
 }
 
-function forgetTicket(userId, threadId) {
-  store.dropSetting('ticket:' + userId);
+function forgetTicket(guildId, userId, threadId) {
+  store.dropSetting('ticket:' + guildId + ':' + userId);
   store.dropSetting('ticket-thread:' + threadId);
 }
 
@@ -1401,7 +1481,7 @@ async function ticketFormSent(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const text = interaction.fields.getTextInputValue('text');
   const user = interaction.user;
-  const existing = await openTicket(user.id);
+  const existing = await openTicket(interaction.guildId, user.id);
   if (existing) {
     if (existing.archived) await existing.setArchived(false);
     await existing.send({ content: followUpText(user.id, text), allowedMentions: { parse: [] } });
@@ -1422,7 +1502,7 @@ async function ticketFormSent(interaction) {
     await thread.members.add(user.id);
     // Everyone with a leader role is added, so the role ping reaches them in a thread they could not see otherwise.
     // Best effort: a leader who cannot be added still has the ping, and Manage Threads shows them the thread.
-    leaders = await members().then(here => [...here.entries()].filter(([id, has]) => id !== user.id && has.some(role => ids.has(role))),
+    leaders = await members(interaction.guildId).then(here => [...here.entries()].filter(([id, has]) => id !== user.id && has.some(role => ids.has(role))),
       error => { console.error('Could not list the leaders for a ticket:', error.message); return []; });
     for (const [id] of leaders) await thread.members.add(id).catch(error => console.error('Could not add a leader to a ticket:', error.message));
     await thread.send({
@@ -1435,7 +1515,7 @@ async function ticketFormSent(interaction) {
     await thread.delete().catch(deleteError => console.error('Could not remove a half-opened ticket:', deleteError.message));
     throw error;
   }
-  store.saveSetting('ticket:' + user.id, thread.id); // only once the leaders have it
+  store.saveSetting('ticket:' + interaction.guildId + ':' + user.id, thread.id); // only once the leaders have it
   store.saveSetting('ticket-thread:' + thread.id, user.id);
   console.log('Ticket opened by ' + user.id + ' (' + leaders.length + ' leaders added).');
   return interaction.editReply('Your ticket is open: ' + thread.url + '\nIt is a private thread with the leaders. A leader will answer you there.');
@@ -1461,30 +1541,109 @@ async function ticketClose(interaction) {
   }
   await interaction.update({ components: [] });
   await thread.send({ content: '🔒 Closed by <@' + interaction.user.id + '>. Need more help? Open a new ticket.', allowedMentions: { parse: [] } });
-  if (owner) forgetTicket(owner, thread.id);
+  if (owner) forgetTicket(thread.guildId, owner, thread.id);
   await thread.setLocked(true);
   await thread.setArchived(true);
   console.log('Ticket ' + thread.id + ' closed by ' + interaction.user.id + '.');
 }
 
-// Only members with one of the leader roles (LEADER_ROLE: IDs or names, comma-separated) or Administrator may use the bot.
-// IDs by default, so renaming a role does not lock its members out.
-// A role in the list that the server does not have is skipped.
-const leaderRoles = LEADER_ROLE.split(',').map(each => each.trim()).filter(Boolean);
-// Roles that may be in any league's lineups besides the league's own role: R6, the random 6th.
-const extraLineupRoles = LINEUP_ROLES.split(',').map(each => each.trim()).filter(Boolean);
+// Only members with one of the server's leader roles (/setup leaders), Manage Server or Administrator may use the
+// leader commands. A role in the list that the server no longer has is skipped.
+const canSetUp = interaction => interaction.memberPermissions?.any([PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageGuild]) ?? false;
 async function isLeader(interaction) {
-  if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
+  if (canSetUp(interaction)) return true;
   const roles = interaction.member?.roles;
-  for (const setting of leaderRoles) {
+  for (const setting of configOf(interaction.guildId)?.leaders ?? []) {
     const role = await findRole(interaction.guild, setting).catch(() => null);
     if (role && (Array.isArray(roles) ? roles.includes(role.id) : roles?.cache.has(role.id))) return true;
   }
   return false;
 }
 
+// /setup: changes this server's setup and says what it is now.
+async function setup(interaction) {
+  const guild = interaction.guild;
+  const sub = interaction.options.getSubcommand();
+  const config = configOf(guild.id) ?? newConfig(guild.name);
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  const save = (next, said) => {
+    store.saveConfig(guild.id, next);
+    return reply(said + '\n\n' + describe(next));
+  };
+  const me = await guild.members.fetchMe();
+  const canPost = (channel, extra = []) => channel.permissionsFor(me)?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, ...extra]) ?? [];
+  const warn = missing => (missing.length ? '\n⚠️ The bot still needs ' + missing.join(', ') + ' there.' : '');
+
+  if (sub === 'show') {
+    if (!configOf(guild.id)) store.saveConfig(guild.id, config);
+    return reply(describe(config) + '\n\nChange any of it with the other `/setup` commands.');
+  }
+  if (sub === 'team') {
+    const name = interaction.options.getString('name')?.trim();
+    const timezone = interaction.options.getString('timezone')?.trim();
+    if (!name && !timezone) return reply('Give a team name, a time zone, or both.');
+    if (timezone && !validTimezone(timezone)) return reply('**' + timezone + '** is not a time zone. Use a name like America/New_York or Europe/London.');
+    return save({ ...config, ...(name ? { team: name } : {}), ...(timezone ? { timezone } : {}) }, 'Saved.');
+  }
+  if (sub === 'league') {
+    const forum = interaction.options.getChannel('forum', true);
+    const availability = interaction.options.getChannel('availability');
+    const role = interaction.options.getRole('role', true);
+    let next;
+    try {
+      next = saveLeague(config, { name: interaction.options.getString('name', true), forum: forum.id, role: role.id, availability: availability?.id ?? null });
+    } catch (error) {
+      return reply(error.message);
+    }
+    const name = findLeague(next, interaction.options.getString('name', true)).name;
+    const problems = warn(canPost(forum, [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads, PermissionFlagsBits.AttachFiles]))
+      + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages])) : '');
+    return save(next, 'Saved **' + name + '**.' + (availability ? ' Its availability week goes up on Saturdays at noon.' : '') + problems);
+  }
+  if (sub === 'remove-league') {
+    try {
+      return save(dropLeague(config, interaction.options.getString('name', true)), 'Removed.');
+    } catch (error) {
+      return reply(error.message);
+    }
+  }
+  if (sub === 'leaders' || sub === 'lineup-role') {
+    const role = interaction.options.getRole('role', true);
+    const key = sub === 'leaders' ? 'leaders' : 'lineupRoles';
+    const add = interaction.options.getString('action', true) === 'add';
+    return save({ ...config, [key]: add ? withRole(config[key], role.id) : withoutRole(config[key], role.id) }, add ? 'Added.' : 'Removed.');
+  }
+  if (sub === 'twitch' || sub === 'patchnotes') {
+    const channel = interaction.options.getChannel('channel');
+    const role = interaction.options.getRole('ping');
+    const key = sub === 'twitch' ? 'twitch' : 'patchNotes';
+    if (sub === 'twitch' && channel && !twitch) return reply('Twitch posts are not available: the bot has no Twitch app keys where it runs.');
+    const said = channel ? 'Saved.' + (sub === 'twitch' ? ' Add streamers with `/twitch add`; players who give their Twitch in player info are added too.' : '')
+      + warn(canPost(channel, [PermissionFlagsBits.EmbedLinks])) : 'Turned off.';
+    return save({ ...config, [key]: channel ? { channel: channel.id, role: role?.id ?? null } : null }, said);
+  }
+}
+
+// Suggestions while typing: the server's leagues, and time zones.
+const timezones = Intl.supportedValuesOf('timeZone');
+function suggest(interaction) {
+  const focused = interaction.options.getFocused(true);
+  const typed = focused.value.toLowerCase();
+  let names;
+  if (focused.name === 'timezone') {
+    names = timezones.filter(zone => zone.toLowerCase().includes(typed.replace(/ /g, '_')));
+  } else {
+    names = (configOf(interaction.guildId)?.leagues ?? []).map(league => league.name).filter(name => name.toLowerCase().includes(typed));
+  }
+  return interaction.respond(names.slice(0, 25).map(name => ({ name, value: name })));
+}
+
 client.on(Events.InteractionCreate, interaction => {
-  if (interaction.guildId !== DISCORD_GUILD_ID) return;
+  if (!interaction.inCachedGuild()) return; // commands are for servers only
+  if (interaction.isAutocomplete()) {
+    suggest(interaction).catch(error => console.error('Suggestions failed:', error.message));
+    return;
+  }
   let run;
   let label;
   if (interaction.isButton() && interaction.customId.startsWith('lineup:')) {
@@ -1494,7 +1653,7 @@ client.on(Events.InteractionCreate, interaction => {
   } else if (interaction.isButton() && interaction.customId === 'player:edit') {
     label = 'Player info button';
     // The emojis from the cache: the form has to open within 3 seconds, so no lookup first.
-    run = () => interaction.showModal(playerForm(store.player(interaction.user.id), platformEmojis(true)));
+    run = () => interaction.showModal(playerForm(store.player(interaction.guildId, interaction.user.id), platformEmojis(interaction.guild, true)));
   } else if (interaction.isButton() && interaction.customId === 'player:copy') {
     label = 'Player info copy button';
     run = () => copyPicker(interaction);
@@ -1519,11 +1678,18 @@ client.on(Events.InteractionCreate, interaction => {
   } else if (interaction.isButton() && interaction.customId === 'ticket:close') {
     label = 'Ticket close';
     run = () => ticketClose(interaction);
+  } else if (interaction.isChatInputCommand() && interaction.commandName === 'setup') {
+    label = '/setup';
+    run = () => (canSetUp(interaction) ? setup(interaction)
+      : interaction.reply({ content: 'Only members with Manage Server can use /setup.', flags: MessageFlags.Ephemeral }));
   } else if (interaction.isChatInputCommand()) {
     const action = { availability: post, game, lineup, playerinfo: playerInfo, tickets, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
+      if (!configOf(interaction.guildId)) {
+        return interaction.reply({ content: 'The bot is not set up here yet. Someone with Manage Server starts with `/setup show`.', flags: MessageFlags.Ephemeral });
+      }
       if (!await isLeader(interaction)) {
         return interaction.reply({ content: 'Only ' + await leaderNames(interaction.guild) + ' can use this.', flags: MessageFlags.Ephemeral });
       }
@@ -1541,35 +1707,45 @@ client.on(Events.InteractionCreate, interaction => {
   });
 });
 
+const commands = [setupCommand, availabilityCommand, gameCommand, lineupCommand, playerInfoCommand, ticketsCommand, twitchCommand,
+  playerInfoUserCommand, playerInfoMessageCommand].map(command => ({ ...command.toJSON(), contexts: [InteractionContextType.Guild] }));
+
+client.on(Events.GuildCreate, guild => console.log('Added to ' + guild.name + ' (' + guild.id + '). It is set up with /setup there.'));
+
 client.once(Events.ClientReady, async ready => {
   try {
-    // Replaces the server's whole command list, so commands from older versions disappear.
-    await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), {
-      body: [availabilityCommand.toJSON(), gameCommand.toJSON(), lineupCommand.toJSON(), playerInfoCommand.toJSON(), ticketsCommand.toJSON(),
-        twitchCommand.toJSON(), playerInfoUserCommand.toJSON(), playerInfoMessageCommand.toJSON()],
-    });
-    console.log(`Ready as ${ready.user.tag}. Commands: /availability, /game, /lineup, /playerinfo, /tickets, /twitch, and Player info under Apps.`);
+    // One list for every server. Replacing it drops commands from older versions.
+    await client.rest.put(Routes.applicationCommands(ready.application.id), { body: commands });
+    // The commands the bot used to register in its one server only: left there, they would show twice.
+    // Not fatal: the bot may no longer be in that server.
+    if (DISCORD_GUILD_ID) {
+      await client.rest.put(Routes.applicationGuildCommands(ready.application.id, DISCORD_GUILD_ID), { body: [] })
+        .catch(error => console.error('Could not clear the old server commands:', error.message));
+    }
+    console.log(`Ready as ${ready.user.tag} in ${client.guilds.cache.size} servers (${store.configs().length} set up).`);
     // Redrawn at start, so a list posted by an older version gets its current buttons.
-    refreshPlayerPanel().catch(error => console.error('Could not redraw the player info list:', error.message));
+    for (const { guildId } of store.configs()) {
+      if (client.guilds.cache.has(guildId)) refreshPlayerPanel(guildId).catch(error => console.error('Could not redraw the player info list:', error.message));
+    }
     const check = async () => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));
       await remindLineups().catch(error => console.error('Lineup repost failed:', error));
-      await syncTwitch().catch(error => console.error('Twitch sync failed:', error.message));
+      for (const { guildId } of store.configs()) {
+        await syncTwitch(guildId).catch(error => console.error('Twitch sync failed:', error.message));
+      }
     };
     check();
     setInterval(check, 5 * 60000);
-    if (PATCHNOTES_CHANNEL_ID) {
-      let failing = false; // log a run of failures once, not every check
-      const notes = () => checkPatchNotes().then(() => { failing = false; }, error => {
-        if (!failing) console.error('Patch notes check failed:', error.message);
-        failing = true;
-      });
-      notes();
-      setInterval(notes, 30 * 60000);
-    }
-    if (twitch && TWITCH_CHANNEL_ID) {
+    let notesFailing = false; // log a run of failures once, not every check
+    const notes = () => checkPatchNotes().then(() => { notesFailing = false; }, error => {
+      if (!notesFailing) console.error('Patch notes check failed:', error.message);
+      notesFailing = true;
+    });
+    notes();
+    setInterval(notes, 30 * 60000);
+    if (twitch) {
       let failing = false; // log a run of failures once, not every minute
       const live = () => checkLive().then(() => { failing = false; }, error => {
         if (!failing) console.error('Twitch check failed:', error.message);

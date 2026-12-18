@@ -1,6 +1,6 @@
 # Weekly Availability Bot
 
-Posts the clan's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games, posts when members go live on Twitch, and posts Modern Warfare multiplayer patch notes.
+Posts a team's availability check: which hours, 7 PM to midnight, each member can play. It also schedules league games, posts when members go live on Twitch, and posts Modern Warfare multiplayer patch notes.
 
 The pictures below are mockups with made-up names. `python docs/mockups/render.py` redraws them (it needs Microsoft Edge and Pillow).
 
@@ -14,11 +14,11 @@ Members react on each day with every hour they can play. Discord shows the count
 
 ## The weekly rotation
 
-The bot keeps each league's availability channel (`CBL_AVAILABILITY_ID`, `PXL_AVAILABILITY_ID`) on its own, with Eastern times:
+The bot keeps each league's availability channel (`/setup league`) on its own, in the server's time zone:
 
 | When | What happens |
 | --- | --- |
-| **Saturday, noon** | Next week goes up under this week, and the closing line pings the league's role (`CBL_ROLE`, `PXL_ROLE`). |
+| **Saturday, noon** | Next week goes up under this week, and the closing line pings the league's role. |
 | **Sunday, 6pm** | Players with the league's role who haven't reacted on any day of next week get pinged in one message under it. |
 | **Wednesday, 6pm** | Anyone still missing from this week gets pinged again; this message replaces Sunday's. |
 | **Monday, noon** | Last week's posts are removed, leaving just the new week. Noon, not midnight, so a Sunday midnight game still has its post. |
@@ -27,7 +27,7 @@ So the channel holds one week, or two from Saturday noon to Monday noon. A week 
 
 The bot checks every 5 minutes, so it catches up after a restart. If it was offline over Saturday noon, the week goes up as soon as it is back.
 
-A nudge pings players who haven't reacted on every day of the week still to come (on Wednesday, Monday and Tuesday no longer count); an hour or ❌ both count as a react, and a day posted twice counts a react on either post. It needs the league's role (`CBL_ROLE`, `PXL_ROLE`) and **Server Members Intent**, It works the same for a week a member posted by hand: their day posts (naming the dates, with hour reactions) are read like the bot's. Nobody missing means no message. Each player a nudge names also gets a direct message from the bot linking to the week (once per nudge; players with direct messages from server members turned off are skipped). A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first. While a nudge is up, it drops each player's name once they have reacted on every day (the edit pings nobody), and it is removed once everyone it named has. Otherwise it comes down with its week on Monday at noon.
+A nudge pings players who haven't reacted on every day of the week still to come (on Wednesday, Monday and Tuesday no longer count); an hour or ❌ both count as a react, and a day posted twice counts a react on either post. It needs the league's role and **Server Members Intent**. It works the same for a week a member posted by hand: their day posts (naming the dates, with hour reactions) are read like the bot's. Nobody missing means no message. Each player a nudge names also gets a direct message from the bot linking to the week (once per nudge; players with direct messages from server members turned off are skipped). A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first. While a nudge is up, it drops each player's name once they have reacted on every day (the edit pings nobody), and it is removed once everyone it named has. Otherwise it comes down with its week on Monday at noon.
 
 `/availability` does the same by hand, in any channel: it posts a week if it is not up yet and removes the bot's posts for weeks that are over.
 
@@ -63,7 +63,7 @@ It does four things:
    A post counts as that day's when its text has the date as M/D (`Monday 12/7`, `12/07`) and it has hour reactions; the newest one wins. Each reaction's hour is read from the emoji: 7️⃣ to 🔟, clock faces 🕖 to 🕛, ❌ ✖️ 🚫 ⛔ for can't make it, and server emojis whose name holds the hour (`keycap_11`, `7_`, `10`, `seven`). So a post using the server's `7_` … `12` emojis works the same as the bot's own. The post lists the lineup one player per line, numbered 1️⃣ to 6️⃣ with unfilled spots shown as *open*, then the subs together on one line after 🔄, the way leaders post lineups by hand. Lineup and subs are all mentioned, so they get a notification and follow the post. The list is taken once, when the post is made; anyone reacting later is not added. Games outside 7pm to 12:59am, or days without an availability post, say so instead.
 4. **Clears the post's followers 4 hours after the start.** Pinging a role in a post makes everyone in it follow the post; once the game is over the bot removes them all, so old games drop out of everyone's thread list. Anyone can still open the post, and posting in it follows it again.
 
-Times are Eastern, and the date and time are taken as written: `date:12/9 time:12am` is the midnight that starts 12/9 (the night of Tuesday 12/8), and the title says `12/9 @ 12am`. `midnight` means the same as `12am`. A game from 12am to 12:59am still takes its lineup from the evening before: 12/8's 12 reacts. The reply to `/game` shows the full day and time it scheduled, in your own time zone, so a wrong day is easy to spot. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00`, `12am` or `midnight`.
+Times are in the server's time zone (`/setup team`), and the date and time are taken as written: `date:12/9 time:12am` is the midnight that starts 12/9 (the night of Tuesday 12/8), and the title says `12/9 @ 12am`. `midnight` means the same as `12am`. A game from 12am to 12:59am still takes its lineup from the evening before: 12/8's 12 reacts. The reply to `/game` shows the full day and time it scheduled, in your own time zone, so a wrong day is easy to spot. Without am or pm, `9:30` means 9:30 PM. Times can be written `9pm`, `9:30pm`, `930pm`, `21:00`, `12am` or `midnight`.
 
 To cancel or move a game, edit or delete the event and the post in Discord. The bot only remembers when to clear each post's followers; a deleted post is skipped, and a moved game is still cleared 4 hours after the time first given.
 
@@ -94,7 +94,7 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 
 Each change redraws the post, and only the member who pressed the button or ran the command gets a note saying what changed, so the thread stays clear. Anyone else it puts in (a leader adding them, or a sub moving up) gets a direct message instead of a ping in the thread. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
-Only members with the league's role (`CBL_ROLE` or `PXL_ROLE`) or one of `LINEUP_ROLES` (`R6`) can be in a lineup: the buttons and `/lineup add`, `sub` and `swap` refuse anyone else, while **Drop out** and `/lineup remove` work for anyone.
+Only members with the league's role or one of the server's lineup roles (`/setup lineup-role`; in NØX, `R6`) can be in a lineup: the buttons and `/lineup add`, `sub` and `swap` refuse anyone else, while **Drop out** and `/lineup remove` work for anyone.
 
 Every 5 minutes, until the game starts, the bot also:
 - takes out anyone who has lost those roles, the same way as `/lineup remove` (never when nobody has the league's role: that is taken as a wrong setting);
@@ -106,7 +106,7 @@ Every 5 minutes, until the game starts, the bot also:
 
 ## Twitch go-live posts
 
-When someone on the list goes live on Twitch, the bot posts it in `TWITCH_CHANNEL_ID`: their name, the stream title, the game, a preview and a **Watch stream** button. If the title or game changes, the post is redrawn. A few minutes after the stream ends, the post is deleted, so the channel shows only who is live now. The bot checks Twitch every minute.
+When someone on the list goes live on Twitch, the bot posts it in the server's go-live channel (`/setup twitch`): their name, the stream title, the game, a preview and a **Watch stream** button. If the title or game changes, the post is redrawn. A few minutes after the stream ends, the post is deleted, so the channel shows only who is live now. The bot checks Twitch every minute.
 
 Leaders choose who is on the list:
 
@@ -118,9 +118,9 @@ Leaders choose who is on the list:
 
 The Twitch channels players give in player info are added to the list on their own, within 5 minutes (straight away when they save the form), and come off again when the player takes their Twitch off or leaves the server; `/twitch list` marks them "from player info". A channel added with `/twitch add` stays until `/twitch remove`. The list holds up to 100 channels.
 
-A stream that drops and comes back within 3 minutes keeps its post. A post deleted by hand stays gone until that streamer's next stream. Each post pings `TWITCH_ROLE` if it is set, and nobody otherwise.
+A stream that drops and comes back within 3 minutes keeps its post. A post deleted by hand stays gone until that streamer's next stream. Each post pings the role given to `/setup twitch`, if any, and nobody otherwise. Each server has its own list.
 
-To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
+To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. One app serves every server. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
 
 ## Player info
 
@@ -140,7 +140,7 @@ Each player gets a block: their mention, Activision ID, Twitch link and platform
 
 ## Tickets
 
-`/tickets post`, run in a text channel members can see, posts an **Open a ticket** button. Anyone who needs a leader presses it and types their question or issue in a form. The bot opens a private thread in that channel, named after them (never what it is about), adds them and everyone with a leader role (`LEADER_ROLE`), and pings the leader roles with what they wrote. The rest of the server cannot see it, but anyone with Administrator or Manage Threads in that channel can: Discord shows them every private thread. In NØX that is also the Cannabear, FLAiR, Kuma, Sog and `Pack` roles, and the Sapphire and Green-bot bots.
+`/tickets post`, run in a text channel members can see, posts an **Open a ticket** button. Anyone who needs a leader presses it and types their question or issue in a form. The bot opens a private thread in that channel, named after them (never what it is about), adds them and everyone with a leader role (`/setup leaders`), and pings the leader roles with what they wrote. The rest of the server cannot see it, but anyone with Administrator or Manage Threads in that channel can: Discord shows them every private thread. In NØX that is also the Cannabear, FLAiR, Kuma, Sog and `Pack` roles, and the Sapphire and Green-bot bots.
 
 Whichever leader is free presses **I've got this**: the button turns into *Handled by* their name and the thread says they have it, so the other leaders know. The member and the leaders talk in the thread. Either the member or a leader presses **Close ticket**, which locks and archives the thread (it is never deleted, so leaders can read it back). Sending the form again while a ticket is still open adds to that ticket instead of opening another.
 
@@ -150,46 +150,57 @@ What members write is only posted in their ticket: the bot does not save it or w
 
 ## Patch notes posts
 
-The bot posts new Modern Warfare multiplayer patch notes from [callofduty.com/patchnotes](https://www.callofduty.com/patchnotes) in `PATCHNOTES_CHANNEL_ID`, checking every 30 minutes. Warzone pages are ignored.
+The bot posts new Modern Warfare multiplayer patch notes from [callofduty.com/patchnotes](https://www.callofduty.com/patchnotes) in each server's patch notes channel (`/setup patchnotes`), checking every 30 minutes. Warzone pages are ignored.
 
 Call of Duty publishes patch notes two ways, and the bot catches both:
 
 - **A new page** for each season or launch. The post has the title, date, banner and the page's multiplayer headings.
 - **A dated update added to the top of the season's page** (`December 3, 2026`), split into GLOBAL, MULTIPLAYER, DMZ and so on. The post lists only the MULTIPLAYER changes, grouped by heading. An update with nothing for multiplayer is not posted. A long update shows its first 10 changes, then counts the rest by heading.
 
-Every post has a **Full patch notes** button. The first time it runs, the bot notes everything already up and posts nothing, so the channel is not flooded with old notes; from then on it posts what is new (at most 3 at a time). It pings `PATCHNOTES_ROLE` if that is set.
+Every post has a **Full patch notes** button. The first time it runs, the bot notes everything already up and posts nothing, so the channel is not flooded with old notes; from then on it posts what is new (at most 3 at a time). It pings the role given to `/setup patchnotes`, if any. A server that turns patch notes on later gets the ones that come out after that.
 
 It reads the pages' HTML, so a redesign of callofduty.com can break it. The log then says `Patch notes check failed`, once, and nothing is posted until it is fixed.
 
 ## Setup
 
+The bot serves any server that invites it. Each server sets itself up with `/setup`; until it has, the other commands say so and the bot posts nothing there.
+
+### Running the bot
+
 1. Install Node.js 24 or later.
-2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. Under Bot, turn on **Message Content Intent** (to read availability posts members make) and **Server Members Intent**: Discord only lists a thread's followers, and who has a role (for the availability nudges), to bots that have it.
-3. Invite it with the `bot` and `applications.commands` scopes. In the availability channel it needs View Channel, Send Messages, Add Reactions and Read Message History. For `/game` it needs Create Events in the server, and View Channel, Create Posts, Send Messages in Posts, Attach Files (for the calendar file) and Manage Posts (to clear followers) in both schedule-lineups forums (they are private, so add the bot to them).
-4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_GUILD_ID` (right-click the server with Developer Mode on, Copy Server ID).
-5. Add two emojis to the server named `keycap_11` and `keycap_12` (Discord has no standard 11 or 12).
-6. Run:
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token. Under Bot, turn on **Public Bot** (so other servers can invite it), **Message Content Intent** (to read availability posts members make) and **Server Members Intent**: Discord only lists a thread's followers, and who has a role (for the availability nudges), to bots that have it. A bot in 100 or more servers needs Discord's verification for those two intents.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`. For Twitch go-live posts, also set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` (see Twitch go-live posts): every server's posts use them.
+4. Run:
 
 ```sh
 npm install
 npm start
 ```
 
-Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule, watches Twitch and checks for patch notes.
+Keep the process running: besides answering commands, it posts and clears the availability weeks on schedule, watches Twitch and checks for patch notes, for every server.
+
+### Adding it to a server
+
+1. Invite it with the `bot` and `applications.commands` scopes. Under OAuth2 → URL Generator, pick those, then the permissions: View Channels, Send Messages, Send Messages in Threads, Create Private Threads, Manage Threads, Manage Messages, Embed Links, Attach Files, Read Message History, Add Reactions, Create Events and Manage Events. Private channels (like schedule-lineups forums) need the bot added to them too.
+2. Someone with Manage Server runs `/setup show`, then:
+   - `/setup team` for the team name in game titles (`NØX vs 5*`) and the time zone games are in. Defaults: the server's name and `America/New_York`.
+   - `/setup league` once per league: its name (like `CBL`), the forum its lineup posts go in, its players' role, and optionally its availability channel. Run it again with the same name to change a league; `/setup remove-league` removes one.
+   - `/setup leaders` to add the roles that may use `/game`, `/lineup`, `/availability`, `/playerinfo`, `/tickets` and `/twitch`. Members with Manage Server can always use them.
+   - `/setup lineup-role` for roles that can be in every league's lineups besides each league's own (like `R6`).
+   - `/setup twitch` and `/setup patchnotes` for the channel (and optional role to ping) of go-live posts and patch notes. Leaving the channel out turns them off.
+3. Discord only shows the leader commands to members with Manage Messages, and `/setup` to members with Manage Server, until you change that under Server Settings → Integrations.
+4. For the 11 and 12 reactions, the server can add emojis named `keycap_11` and `keycap_12`. Without them the bot uses 🕚 and 🕛.
 
 ## Settings
 
-- `SLOT_EMOJIS` is the seven reactions in order: 7, 8, 9, 10, 11, 12, unavailable. Each entry is a standard emoji, the name of one of the server's emojis, or a server emoji pasted as `<:name:id>` (type `\:name:` in Discord to get that). The emojis must belong to the server the bot posts in. Without this setting the bot uses 7️⃣ 8️⃣ 9️⃣ 🔟, the server emojis named `keycap_11` and `keycap_12`, and ❌.
-- `POLL_TIMEZONE` decides what "today" is when working out dates, the time zone `/game` times are in, and when the weekly rotation runs. Default `America/New_York`.
-- `CBL_FORUM_ID` and `PXL_FORUM_ID` are each league's schedule-lineups forum (right-click it, Copy Channel ID). A league without one is refused by `/game`.
-- `CBL_AVAILABILITY_ID` and `PXL_AVAILABILITY_ID` are each league's availability channel. The bot posts and clears the weeks there on its own, and `/game` reads that day's post there to list who can play. Leave one unset to skip both for that league. `/game` searches only the latest 100 messages in the channel, so in a busy channel an older day post can be missed.
-- `CBL_ROLE` and `PXL_ROLE` are the roles pinged in each league's lineup posts and when its new availability week goes up, by ID or exact name. Leave one unset for no ping. They also decide who can be in that league's lineups.
-- `LINEUP_ROLES` are more roles that can be in any league's lineup, by ID or exact name, comma separated. Default `R6`.
-- `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` are the Twitch application's ID and secret, `TWITCH_CHANNEL_ID` is the channel the go-live posts go in, and `TWITCH_ROLE` (optional, ID or exact name) is pinged in each one. Leave the first three unset to turn the posts off.
-- `PATCHNOTES_CHANNEL_ID` is the channel Modern Warfare multiplayer patch notes go in, and `PATCHNOTES_ROLE` (optional, ID or exact name) is pinged in each post. Leave the channel unset to turn the posts off. The bot needs View Channel, Send Messages and Embed Links there.
-- `TEAM_NAME` is the team name in post titles and events. Default `NØX`.
-- `DATA_DIR` is where the bot keeps `bot.db`, the SQLite file holding the lineups, which posts still need clearing, which availability weeks the bot posted, the Twitch list with each live post, and which patch notes it has handled. Default `data`.
-- `LEADER_ROLE` is the roles allowed to use the bot, by ID or exact name, separated by commas. Default: the IDs of NØX's CBL Leaders and PXL Leaders roles. IDs keep working when a role is renamed; a name does not. Anyone without one of them (or Administrator) is turned away. Separately, Discord only shows the commands to members with Manage Messages until you change that under Server Settings → Integrations; setting them to the leader roles there hides them from everyone else.
+`.env` holds what is the same for every server:
+
+- `DISCORD_TOKEN`: the bot's token.
+- `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`: the Twitch application's ID and secret. Leave them unset to turn go-live posts off everywhere.
+- `DATA_DIR`: where the bot keeps `bot.db`, the SQLite file holding each server's setup, the lineups, which posts still need clearing, which availability weeks the bot posted, each server's Twitch list and player info, and which patch notes it has handled. Default `data`.
+- `DISCORD_GUILD_ID`: only for a bot that ran before servers had their own setup. The first time the new version starts, it moves that server's old settings (`CBL_FORUM_ID`, `CBL_ROLE`, `CBL_AVAILABILITY_ID`, the same for `PXL`, `TEAM_NAME`, `POLL_TIMEZONE`, `LEADER_ROLE`, `LINEUP_ROLES`, `TWITCH_CHANNEL_ID`, `TWITCH_ROLE`, `PATCHNOTES_CHANNEL_ID`, `PATCHNOTES_ROLE` and `SLOT_EMOJIS`) and its player info, Twitch list and open tickets into that server's setup. After that those settings are not read again: change them with `/setup`.
+
+Everything else is per server, with `/setup`. `/setup show` lists it. Weeks, nudges and the rotation run in each server's own time zone. `/game` searches only the latest 100 messages in a league's availability channel, so in a busy channel an older day post can be missed.
 
 ## Docker
 
@@ -214,7 +225,8 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `playerinfo.mjs` checks the player info form and lays out the list.
 - `lineup.mjs` holds a game's lineup and the add, sub, remove and swap rules, and says when to repost it before the game.
 - `tickets.mjs` writes the ticket panel and messages.
-- `store.mjs` keeps lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list, player info and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
+- `config.mjs` holds a server's setup: its leagues, roles and channels, and what `/setup show` says.
+- `store.mjs` keeps each server's setup, lineups, the list of posts to clear, the availability weeks and their nudges, the Twitch list, player info and the patch notes already handled in SQLite (Node's built-in `node:sqlite`).
 - `docs/mockups/render.py` draws the README's pictures into `docs/images`.
 
-`npm test` checks `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs`, `playerinfo.mjs`, `tickets.mjs` and `store.mjs`.
+`npm test` checks `config.mjs`, `week.mjs`, `availability.mjs`, `game.mjs`, `lineup.mjs`, `twitch.mjs`, `patchnotes.mjs`, `playerinfo.mjs`, `tickets.mjs` and `store.mjs`.

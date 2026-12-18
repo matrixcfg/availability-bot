@@ -1391,7 +1391,12 @@ async function updateServerLive(guildId, { channel: channelId, role: roleSetting
 async function checkPatchNotes() {
   const servers = store.configs().filter(({ guildId, config }) => config.patchNotes?.channel && client.guilds.cache.has(guildId));
   const get = async url => {
-    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; availability-bot patch notes)' } });
+    // A 30 second limit: without one, a site that takes the connection and never answers holds the check for 5 minutes.
+    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; availability-bot patch notes)' },
+      signal: AbortSignal.timeout(30000) }).catch(error => {
+      const why = error.name === 'TimeoutError' ? 'no answer in 30 seconds' : error.cause?.code ?? error.cause?.message ?? error.message;
+      throw new Error(url + ': ' + why + '. Trying again in 30 minutes.');
+    });
     if (!response.ok) throw new Error(url + ' answered ' + response.status + '.');
     return response.text();
   };

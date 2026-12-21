@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
 import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
-import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, weekPosts } from './availability.mjs';
+import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, toUnmark, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import {
   defaultTimezone, describe, dropLeague, findLeague, fromEnv, leagueOfForum, newConfig, saveLeague, validTimezone, withRole, withoutRole,
@@ -211,7 +211,7 @@ const needed = [
 // Missing permissions (from permissionsFor().missing()) as Discord's menus name them. In a forum some have other names.
 const shownNames = { ViewChannel: 'View Channel', SendMessages: 'Send Messages', SendMessagesInThreads: 'Send Messages in Threads',
   CreatePrivateThreads: 'Create Private Threads', ManageThreads: 'Manage Threads', EmbedLinks: 'Embed Links', AttachFiles: 'Attach Files',
-  ReadMessageHistory: 'Read Message History', AddReactions: 'Add Reactions' };
+  ReadMessageHistory: 'Read Message History', AddReactions: 'Add Reactions', ManageMessages: 'Manage Messages' };
 const forumNames = { SendMessages: 'Create Posts', SendMessagesInThreads: 'Send Messages in Posts', ManageThreads: 'Manage Posts' };
 const permissionList = (missing, channel) => missing
   .map(name => (channel?.type === ChannelType.GuildForum && forumNames[name]) || shownNames[name] || name).join(', ');
@@ -404,6 +404,76 @@ async function reactedTo(channel, posts, monday) {
     days.push({ day, reacted });
   }
   return reactedEveryDay(days, today(zoneOf(channel.guild)));
+}
+
+// Takes the reactions of people who left the server, or no longer have a role that may play in the league, off this
+// week's and next week's availability posts. Run with the other checks every 5 minutes.
+async function unmark() {
+  for (const { guildId, config } of store.configs()) {
+    const guild = client.guilds.cache.get(guildId);
+    const channels = new Map(); // availability channel ID -> its leagues (leagues can share one)
+    for (const league of config.leagues) {
+      if (league.availability) channels.set(league.availability, [...(channels.get(league.availability) ?? []), league]);
+    }
+    if (!guild || !channels.size) continue;
+    try {
+      const here = await members(guildId);
+      for (const [channelId, leagues] of channels) {
+        const problem = 'unmark ' + channelId;
+        await oneAtATime(channelId, () => unmarkChannel(guild, channelId, leagues, here)).then(() => reported.delete(problem), error => {
+          if (!reported.has(problem)) console.error('Could not take reactions off in ' + guild.name + ':', error.message);
+          reported.add(problem);
+        });
+      }
+    } catch (error) {
+      console.error('Could not check the reactions in ' + guild.name + ':', error.message);
+    }
+  }
+}
+
+// The reactions are only read again when their counts, or who may play, have changed since the last look.
+const unmarkLooks = new Map(); // availability channel ID -> what it was last checked for
+async function unmarkChannel(guild, channelId, leagues, here) {
+  const channel = await guild.channels.fetch(channelId);
+  const monday = mondayOf(today(zoneOf(guild)));
+  const posts = new Map([...await weekMessages(channel, monday), ...await weekMessages(channel, addDays(monday, 7))]);
+  // A league whose role cannot be found: nobody is taken off for their roles.
+  const found = await Promise.all(leagues.map(league => lineupRoles(guild, league)));
+  const roles = found.every(Boolean) ? [...new Set(found.flat().map(role => role.id))] : null;
+  const allowed = [...here].filter(([, theirs]) => !roles || theirs.some(id => roles.includes(id))).map(([id]) => id).sort();
+  const look = JSON.stringify([roles, allowed, [...posts.values()].map(post => [post.id, post.reactions.cache.map(each => each.count)])]);
+  if (unmarkLooks.get(channelId) === look) return;
+
+  const marks = []; // { reaction, userId }
+  for (const post of posts.values()) {
+    for (const reaction of post.reactions.cache.values()) {
+      for (let after; ;) {
+        const users = await reaction.users.fetch({ limit: 100, after });
+        for (const user of users.values()) if (!user.bot) marks.push({ reaction, userId: user.id });
+        if (users.size < 100) break;
+        after = users.lastKey();
+      }
+    }
+  }
+  const { left, strays, unsure } = toUnmark(new Set(marks.map(each => each.userId)), here, roles);
+  if (unsure) {
+    console.error('Most people who reacted in #' + channel.name + ' (' + guild.name + ') do not have its league\'s role, so their reactions were left on. Check the role with /setup show.');
+  }
+  const off = new Set([...left, ...strays]);
+  if (off.size) {
+    if (!channel.permissionsFor(await guild.members.fetchMe()).has(PermissionFlagsBits.ManageMessages)) {
+      throw new Error('The bot needs Manage Messages in #' + channel.name + '.');
+    }
+    for (const { reaction, userId } of marks) {
+      if (!off.has(userId)) continue;
+      await reaction.users.remove(userId).catch(error => {
+        if (error.code !== 10008 && error.code !== 10014) throw error; // the post or reaction is already gone
+      });
+    }
+    console.log('Availability in #' + channel.name + ' (' + guild.name + '): took off the reactions of ' + left.length
+      + ' who left the server and ' + strays.length + ' without the role.');
+  }
+  unmarkLooks.set(channelId, look);
 }
 
 // The member IDs with the role, bots left out. Listing members needs Server Members Intent turned on in the
@@ -1392,8 +1462,8 @@ async function checkPatchNotes() {
   const servers = store.configs().filter(({ guildId, config }) => config.patchNotes?.channel && client.guilds.cache.has(guildId));
   const get = async url => {
     // A 30 second limit: without one, a site that takes the connection and never answers holds the check for 5 minutes.
-    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; availability-bot patch notes)' },
-      signal: AbortSignal.timeout(30000) }).catch(error => {
+    // Node's own User-Agent: since December 2026 callofduty.com never answers one naming the bot.
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000) }).catch(error => {
       const why = error.name === 'TimeoutError' ? 'no answer in 30 seconds' : error.cause?.code ?? error.cause?.message ?? error.message;
       throw new Error(url + ': ' + why + '. Trying again in 30 minutes.');
     });
@@ -1635,7 +1705,7 @@ async function setup(interaction) {
     }
     const name = findLeague(next, interaction.options.getString('name', true)).name;
     const problems = warn(canPost(forum, [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory]))
-      + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory])) : '');
+      + (availability ? warn(canPost(availability, [PermissionFlagsBits.AddReactions, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages])) : '');
     if (availability) { // adds the 11 and 12 emojis now, before the first week goes up; running it again tries again
       emojiTried.delete(guild.id);
       await reactions(guild).catch(() => {});
@@ -1773,6 +1843,8 @@ client.once(Events.ClientReady, async ready => {
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));
+      // After the lineups: someone taken out of one for leaving is not also reported there as no longer available.
+      await unmark().catch(error => console.error('Reaction check failed:', error));
       await remindLineups().catch(error => console.error('Lineup repost failed:', error));
       for (const { guildId } of store.configs()) {
         await syncTwitch(guildId).catch(error => console.error('Twitch sync failed:', error.message));

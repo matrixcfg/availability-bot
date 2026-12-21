@@ -37,6 +37,19 @@ export function reactedEveryDay(posts, from) {
   return new Set([...(first ?? [])].filter(id => rest.every(day => day.has(id))));
 }
 
+// Whose reactions to take off the availability posts. reacted: a Set of the member IDs who reacted (no bots).
+// here: a Map of every member's ID to their role IDs. roles: the role IDs that may play in the league, or null
+// when that is not known. Returns { left, strays, unsure }: those who left the server, those without any of the roles,
+// and whether the strays were kept: when they outnumber the players, the league's role is more likely set wrong
+// than most of the team gone, and reactions taken off cannot be put back.
+export function toUnmark(reacted, here, roles) {
+  const left = [...reacted].filter(id => !here.has(id));
+  const members = [...reacted].filter(id => here.has(id));
+  const strays = roles ? members.filter(id => !here.get(id).some(role => roles.includes(role))) : [];
+  const unsure = strays.length > members.length - strays.length;
+  return { left, strays: unsure ? [] : strays, unsure };
+}
+
 // The nudge under a week for the league's players who have not reacted on every day of it still to come.
 // players: the member IDs with the league role; reacted: a Set of the member IDs who did (reactedEveryDay).
 // pinged: when redrawing a nudge already up, the players it named, so it only ever loses names.

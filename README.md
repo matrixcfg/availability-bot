@@ -31,6 +31,8 @@ The bot checks every 5 minutes, so it catches up after a restart. If it was offl
 
 A nudge pings players who haven't reacted on every day of the week still to come (on Wednesday, Monday and Tuesday no longer count); an hour or ❌ both count as a react, and a day posted twice counts a react on either post. It needs the league's role and **Server Members Intent**. It works the same for a week a member posted by hand: their day posts (naming the dates, with hour reactions) are read like the bot's. Nobody missing means no message. Each player a nudge names also gets a direct message from the bot linking to the week (once per nudge; players with direct messages from server members turned off are skipped). A week posted less than 6 hours before a nudge is due skips that nudge, so players get time to react first. While a nudge is up, it drops each player's name once they have reacted on every day (the edit pings nobody), and it is removed once everyone it named has. Otherwise it comes down with its week on Monday at noon.
 
+Within about 5 minutes, the bot also takes reactions off this week's and next week's posts when the person has left the server, or has neither the league's role nor one of the roles allowed in every lineup (`/setup lineup-role`). They have to react again if they get the role back. It needs **Manage Messages** in the channel. If the people it would unmark for their roles outnumber the players who reacted, it leaves them and logs why: the league's role is probably set wrong, and reactions taken off cannot be put back.
+
 `/availability` does the same by hand, in any channel: it posts a week if it is not up yet and removes the bot's posts for weeks that are over.
 
 | Command | Posts |

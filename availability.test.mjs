@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nudgeDirectMessage, nudgeMessage, planWeeks, reactedEveryDay, weekPosts } from './availability.mjs';
+import { nudgeDirectMessage, nudgeMessage, planWeeks, reactedEveryDay, toUnmark, weekPosts } from './availability.mjs';
 import { rotation } from './week.mjs';
 
 const d = text => new Date(text + 'T00:00:00Z');
@@ -115,4 +115,17 @@ test('a player counts as reacted only with a react on every day still to come', 
   assert.deepEqual([...reactedEveryDay(posts, day(7))], ['a']);
   assert.deepEqual([...reactedEveryDay(posts, day(8))].sort(), ['a', 'c']); // Monday is over
   assert.deepEqual([...reactedEveryDay([], day(7))], []);
+});
+
+test('reactions go for people who left the server or have none of the league\'s roles', () => {
+  const here = new Map([['a', ['cbl']], ['b', ['r6', 'friends']], ['c', ['friends']], ['d', ['cbl']], ['quiet', []]]);
+  assert.deepEqual(toUnmark(new Set(['a', 'b', 'c', 'gone']), here, ['cbl', 'r6']), { left: ['gone'], strays: ['c'], unsure: false });
+  assert.deepEqual(toUnmark(new Set(['a', 'b']), here, ['cbl', 'r6']), { left: [], strays: [], unsure: false });
+});
+
+test('a role that is unknown or looks wrong only takes off people who left', () => {
+  const here = new Map([['a', ['cbl']], ['b', ['cbl']], ['c', ['pxl']]]);
+  const reacted = new Set(['a', 'b', 'c', 'gone']);
+  assert.deepEqual(toUnmark(reacted, here, null), { left: ['gone'], strays: [], unsure: false });
+  assert.deepEqual(toUnmark(reacted, here, ['pxl']), { left: ['gone'], strays: [], unsure: true });
 });

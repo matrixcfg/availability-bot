@@ -11,7 +11,7 @@ Setting it up takes about 10 minutes. You need **Manage Server** in the server y
 
 ## Quick start
 
-1. **[Invite Roll Call](https://discord.com/oauth2/authorize?client_id=1574167891765624842&scope=bot+applications.commands&permissions=26757646502976)**, pick your server, leave every permission ticked, and press **Authorize**.
+1. **[Invite Roll Call](https://discord.com/oauth2/authorize?client_id=1574167891765624842&scope=bot+applications.commands&permissions=26757646511168)**, pick your server, leave every permission ticked, and press **Authorize**.
 2. If your lineup forum or availability channel is private, add Roll Call to it (see [Step 2](#step-2-let-it-into-private-channels)).
 3. In any channel, run `/setup team` to set your team name and time zone.
 4. Run `/setup league` once for each league you play in.
@@ -37,7 +37,7 @@ Two leagues can share a channel or a role, but each league usually gets its own.
 
 ## Step 1: Invite the bot
 
-1. Open the invite link: **[Invite Roll Call](https://discord.com/oauth2/authorize?client_id=1574167891765624842&scope=bot+applications.commands&permissions=26757646502976)**.
+1. Open the invite link: **[Invite Roll Call](https://discord.com/oauth2/authorize?client_id=1574167891765624842&scope=bot+applications.commands&permissions=26757646511168)**.
 2. Under **Add to server**, choose your server. Only servers where you have Manage Server are listed.
 3. Press **Continue**. Leave every permission ticked: each one is used, and the list below says what for. Press **Authorize**.
 
@@ -50,6 +50,7 @@ Roll Call joins with a role of its own, also called Roll Call, that carries thos
 | --- | --- |
 | View Channels, Send Messages, Read Message History | Posting and reading its posts and the availability reactions |
 | Add Reactions | Putting the hour reactions on each availability day |
+| Manage Messages | Taking a player's reactions off the availability posts when they leave the server or lose the league's role |
 | Embed Links | Player info list, Twitch posts, patch notes |
 | Attach Files | The calendar file on each lineup post, so phones can add the game to their calendar |
 | Send Messages in Threads, Manage Threads | Posting in lineup posts, and clearing their followers once a game is over |
@@ -73,7 +74,7 @@ For each channel the bot uses that @everyone can't fully use:
 | Channel | Turn on for Roll Call |
 | --- | --- |
 | Lineup forum | View Channel, Create Posts, Send Messages in Posts, Manage Posts, Attach Files, Read Message History |
-| Availability channel | View Channel, Send Messages, Add Reactions, Read Message History |
+| Availability channel | View Channel, Send Messages, Add Reactions, Read Message History, Manage Messages |
 | Tickets channel | View Channel, Send Messages, Create Private Threads, Send Messages in Threads, Manage Threads |
 | Player info, Twitch or patch notes channel | View Channel, Send Messages, Embed Links |
 
@@ -218,6 +219,8 @@ All times are in your server's time zone.
 | **Monday, noon** | Removes last week's posts |
 
 Players react with every hour they can play on each day, or ❌ for a day they can't. A reminder drops each name as that player reacts, and disappears once everyone has.
+
+If a player leaves the server or loses the league's role, their reactions come off this week's and next week's posts within about 5 minutes. The same goes for anyone who reacts without the league's role or a role added with `/setup lineup-role`.
 
 For each game, the lineup is reposted 5 to 10 minutes before the start, pinging the players and subs. If someone in the lineup later takes that hour off their availability, the post says so. Once the game is over, its followers are cleared so the post drops out of everyone's thread list.
 

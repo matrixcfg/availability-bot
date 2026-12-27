@@ -4,8 +4,8 @@ Roll Call runs your team's week on Discord:
 
 - **Availability.** Every Saturday it posts next week's availability: one message per day, with a reaction for each hour from 7 PM to midnight. It reminds anyone who hasn't reacted.
 - **Games.** `/game` creates a Discord event and a lineup post, filled from whoever said they're free at that hour.
-- **Lineups.** Players take a spot, join the subs or drop out with buttons. Leaders change the lineup with `/lineup`.
-- **Extras, all optional.** A player info list (Activision IDs, platforms, Twitch), private tickets to the leaders, Twitch go-live posts and Modern Warfare patch notes.
+- **Lineups.** Players take a spot, join the subs or drop out with buttons. Leaders change the lineup with `/lineup`. A **History** button shows leaders every change and who made it.
+- **Extras, all optional.** A player info list (Activision IDs, platforms, Twitch), a My games button that shows each player their own games, private tickets to the leaders, Twitch go-live posts and Modern Warfare patch notes.
 
 Setting it up takes about 10 minutes. You need **Manage Server** in the server you're adding it to.
 
@@ -80,7 +80,7 @@ For each channel the bot uses that @everyone can't fully use:
 
 4. Press **Save Changes**.
 
-You don't need to remember this. `/setup league`, `/setup twitch` and `/setup patchnotes` check the channels you give them, and `/tickets post` and `/playerinfo post` check theirs. Each tells you what is still missing, using the names in this table.
+You don't need to remember this. `/setup league`, `/setup twitch` and `/setup patchnotes` check the channels you give them, and `/mygames post`, `/tickets post` and `/playerinfo post` check theirs. Each tells you what is still missing, using the names in this table.
 
 ## Step 3: Set your team name and time zone
 
@@ -120,7 +120,7 @@ To change a league, run `/setup league` again with the same name. To remove one,
 /setup leaders action:Add role:@Leaders
 ```
 
-Leaders can use `/game`, `/lineup`, `/availability`, `/playerinfo`, `/tickets` and `/twitch`. Run it again to add more leader roles, or with `action:Remove` to take one off. Anyone with Manage Server can always use them, and only they can use `/setup`.
+Leaders can use `/game`, `/lineup`, `/availability`, `/mygames`, `/playerinfo`, `/tickets` and `/twitch`. Run it again to add more leader roles, or with `action:Remove` to take one off. Anyone with Manage Server can always use them, and only they can use `/setup`.
 
 **Let your leaders see the commands.** Discord shows the leader commands only to members who can Manage Messages. If your leaders already have that, skip this. Otherwise, for each leader command:
 
@@ -139,6 +139,7 @@ The leader commands:
 | `/lineup add`, `sub`, `remove`, `swap` | Changes the lineup. Run it inside the game's post |
 | `/lineup move`, `cancel` | Moves the game to a new time, or cancels it. Run it inside the game's post |
 | `/availability` | Posts a week of availability by hand, in the channel you run it in |
+| `/mygames post` | Posts the button players press to see the games they're in |
 | `/playerinfo post`, `edit`, `remove` | Posts the player info list, or changes someone's entry |
 | `/tickets post` | Posts the button members press to open a ticket |
 | `/twitch add`, `remove`, `list` | Chooses whose streams get go-live posts |
@@ -178,6 +179,16 @@ In a channel like `#player-info`, a leader runs:
 ```
 
 This posts a list of everyone's Activision ID, platform and Twitch, with a button for each member to add or update their own. Anyone can copy someone's info with the **Copy someone's info** button, or by right-clicking (on a phone, long-pressing) a member or one of their messages and choosing **Apps → Player info**. Both work on a phone. If your server has emojis named `pc`, `playstation` and `xbox`, they're shown in place of the platform names.
+
+### My games
+
+In a text channel your players can see, a leader runs:
+
+```
+/mygames post
+```
+
+This posts one message with a **My games** button. When a player presses it, they see the games they're in, as a starter or a sub, soonest first, with the time and a link to each lineup. Only they see their list, so the channel stays at one message. Cancelled games drop off, and so do games 4 hours after they start.
 
 ### Tickets
 
@@ -222,7 +233,7 @@ Players react with every hour they can play on each day, or ❌ for a day they c
 
 If a player leaves the server or loses the league's role, their reactions come off this week's and next week's posts within about 5 minutes. The same goes for anyone who reacts without the league's role or a role added with `/setup lineup-role`.
 
-For each game, the lineup is reposted 5 to 10 minutes before the start, pinging the players and subs. If someone in the lineup later takes that hour off their availability, the post says so. Once the game is over, its followers are cleared so the post drops out of everyone's thread list.
+For each game, the lineup is reposted 5 to 10 minutes before the start, pinging the players and subs. If someone in the lineup later takes that hour off their availability, they come out of the lineup and the first sub moves up; the post says so. Once the game is over, its followers are cleared so the post drops out of everyone's thread list.
 
 ## Something not working?
 
@@ -243,9 +254,9 @@ Still stuck? [Open an issue](https://github.com/matrixcfg/availability-bot/issue
 ## What Roll Call keeps
 
 - Your server's setup from `/setup`.
-- For each lineup post, who is in it, until the game is over.
+- For each lineup post, who is in it, until the game is over, and each change to it (for the History button) for 30 days.
 - Which availability weeks and reminders it has posted, so it can remove them later, and who it sent a reminder to, so nobody gets the same one twice.
-- For each lineup, who was available when it was made, so it can say if someone takes that hour off later.
+- For each lineup, who was available when it was made, so it can take them out if they take that hour off later.
 - The player info members choose to add, until they leave the server or a leader removes it.
 - Your Twitch list.
 

@@ -36,6 +36,13 @@ export function openStore(file, { home = null } = {}) {
   if (!db.prepare('PRAGMA table_info(lineup)').all().some(column => column.name === 'reminded')) {
     db.exec('ALTER TABLE lineup ADD COLUMN reminded INTEGER');
   }
+  // Every change to each lineup, for leaders (the History button). Kept 30 days after the change, past the game.
+  db.exec(`CREATE TABLE IF NOT EXISTS lineup_history (
+    thread_id TEXT NOT NULL,
+    at INTEGER NOT NULL,           -- when, in ms since 1970
+    text TEXT NOT NULL             -- what changed and who did it, with mentions
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS lineup_history_thread ON lineup_history (thread_id, at)');
   // The availability weeks the bot posted in each channel, with their messages, so a week is never posted twice
   // and its messages can be removed later even once chat has pushed them out of view.
   db.exec(`CREATE TABLE IF NOT EXISTS availability_week (
@@ -163,6 +170,9 @@ export function openStore(file, { home = null } = {}) {
   const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet, watch, reminded) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet, watch, reminded FROM lineup WHERE thread_id = ?');
   const dropLineup = db.prepare('DELETE FROM lineup WHERE thread_id = ?');
+  const addHistory = db.prepare('INSERT INTO lineup_history (thread_id, at, text) VALUES (?, ?, ?)');
+  const getHistory = db.prepare('SELECT at, text FROM lineup_history WHERE thread_id = ? ORDER BY at, rowid');
+  const dropOldHistory = db.prepare('DELETE FROM lineup_history WHERE at < ?');
   const liveLineups = db.prepare('SELECT lineup.thread_id AS threadId FROM lineup JOIN unfollow ON unfollow.thread_id = lineup.thread_id');
   const add = db.prepare('INSERT OR REPLACE INTO unfollow (thread_id, due, tries) VALUES (?, ?, 0)');
   const due = db.prepare('SELECT thread_id AS threadId, tries FROM unfollow WHERE due <= ? ORDER BY due');
@@ -186,6 +196,10 @@ export function openStore(file, { home = null } = {}) {
         : null;
     },
     dropLineup: threadId => { dropLineup.run(threadId); },
+    addHistory: (threadId, at, text) => { addHistory.run(threadId, at, text); },
+    // [{ at, text }], oldest first
+    history: threadId => getHistory.all(threadId).map(row => ({ ...row })),
+    dropOldHistory: before => { dropOldHistory.run(before); },
     // The thread IDs of lineups whose game has not finished yet (their followers are still to be cleared)
     liveLineups: () => liveLineups.all().map(row => row.threadId),
     // monday is a date string such as '2026-12-07'.

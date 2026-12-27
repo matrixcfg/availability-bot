@@ -75,7 +75,7 @@ Add `test:True` to try `/game` in the live server without bothering anyone: the 
 
 ## Changing a lineup
 
-The lineup post has two buttons anyone can use for themselves:
+The lineup post has buttons anyone can use for themselves:
 
 - **Take open spot** puts you in the first open spot (moving you up if you were a sub). It only shows while a spot is open.
 - **Join subs** adds you to the end of the subs. It shows once every spot is taken; a starter who taps it moves to the subs and the first sub takes their spot.
@@ -92,17 +92,21 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 | `/lineup remove player:@X` | Takes X out of the lineup or the subs; for a starter, the first sub moves up, or the spot opens |
 | `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
 | `/lineup move date: time:` | Moves the game: the title, Discord event, calendar links and file, and the follower clearing all follow, and the lineup is pinged with the new time |
-| `/lineup cancel` | Cancels the game: deletes its Discord event, marks the post cancelled, takes its buttons off and pings the lineup |
+| `/lineup cancel` | Cancels the game: deletes its Discord event, marks the post cancelled, takes its buttons off (all but **History**) and pings the lineup |
 
 ![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)
 
 Each change redraws the post, and only the member who pressed the button or ran the command gets a note saying what changed, so the thread stays clear. Anyone else it puts in (a leader adding them, or a sub moving up) gets a direct message instead of a ping in the thread. Once the game's followers are cleared (4 hours after the start), its lineup can no longer be changed.
 
+### Lineup history
+
+The post also has a **📜 History** button. Everyone sees it, but only leaders (`/setup leaders`, or Manage Server) get an answer: a list only they can see of every change to that lineup, oldest first, each with its time. It shows when the post went up and with whom, every button press (*button*), every `/lineup` change and who made it, moves and cancelling, and players the bot took out itself (*automatic*: left the server, lost the role, or took the hour off). Anyone else who presses it is told only leaders can see it. It keeps working after the game and on a cancelled post. Each change is kept for 30 days. Posts made before the button existed get it when the bot next starts, with history only from then on. When the list outgrows a message, the latest changes are shown and the earlier ones counted.
+
 Only members with the league's role or one of the server's lineup roles (`/setup lineup-role`; in NØX, `R6`) can be in a lineup: the buttons and `/lineup add`, `sub` and `swap` refuse anyone else, while **Drop out** and `/lineup remove` work for anyone.
 
 Every 5 minutes, until the game starts, the bot also:
 - takes out anyone who has lost those roles, the same way as `/lineup remove` (never when nobody has the league's role: that is taken as a wrong setting);
-- reports in the post, without pinging, anyone in the lineup who takes the game's hour off the availability post or reacts ❌. It does not take them out. Someone added by hand who never reacted to that hour is not reported.
+- takes anyone in the lineup out who takes the game's hour off the availability post or reacts ❌, the same way as `/lineup remove` (the first sub moves up and is pinged), with a line in the post saying so. Marking the hour again does not put them back: a leader adds them with `/lineup add` or `/lineup sub`. Someone added by hand who never reacted to that hour stays in. If three or more players drop off at once and nobody in the lineup is still marked for the hour, which looks like the reactions were cleared rather than everyone changing their mind, the post says so and nobody is taken out.
 
 5 to 10 minutes before the start, the bot posts the lineup again in the game's post (`⏰ Game starts in 8 minutes`), pinging the lineup and subs, so nobody has to scroll up past the chat to find it. It is posted once; a game moved with `/lineup move` gets it again before its new time. A test post's repost pings nobody.
 
@@ -141,6 +145,10 @@ Discord's phone app can't select text, and its **Copy Text** copies a whole mess
 People who leave the server drop off the list on their own, within 5 minutes. They also come out of the lineups of games still to come, the same way as `/lineup remove` (the first sub moves up), with a line in the post saying so; and a lineup is never picked with someone who has left.
 
 Each player gets a block: their mention, Activision ID, Twitch link and platform on separate lines, like #roster, so it can be copied whole. If the server has emojis named `pc`, `playstation` and `xbox`, they are shown in place of the platform names, in the list and in the form's platform menu. When the list outgrows a message it carries on in another, with the button on the last one. The bot needs View Channel, Send Messages and Embed Links there.
+
+## My games
+
+`/mygames post`, run in a text channel players can see, posts one message with a **My games** button. A member who presses it gets a reply only they can see: every game they are in the lineup or subs for, soonest first, with its time, their spot (or place in the subs) and a link to the lineup post. A game shows from when `/game` posts it until its followers are cleared, 4 hours after the start; one that has started says so. Cancelled games are not shown. The list is worked out when the button is pressed, so it is always current and nothing is kept for it. The bot needs View Channel and Send Messages in that channel.
 
 ## Tickets
 

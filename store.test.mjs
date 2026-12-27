@@ -196,3 +196,16 @@ test('data from before servers is never dropped: without a home server the store
   assert.equal(store.players('h').length, 1);
   store.close();
 });
+
+test('lineup history is kept per post, oldest first, until it is old', () => {
+  const store = openStore(':memory:');
+  store.addHistory('t', 2000, 'second');
+  store.addHistory('t', 1000, 'first');
+  store.addHistory('u', 1500, 'other post');
+  assert.deepEqual(store.history('t'), [{ at: 1000, text: 'first' }, { at: 2000, text: 'second' }]);
+  store.dropLineup('t'); // the game being over does not lose its history
+  assert.equal(store.history('t').length, 2);
+  store.dropOldHistory(1600);
+  assert.deepEqual(store.history('t'), [{ at: 2000, text: 'second' }]);
+  assert.deepEqual(store.history('u'), []);
+});

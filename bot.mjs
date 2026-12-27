@@ -3,7 +3,7 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, lineupDirectMessage, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability } from './lineup.mjs';
+import { addPlayer, addSub, lineupDirectMessage, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability, myGamesText, historyText } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,6 +162,12 @@ const ticketsCommand = new SlashCommandBuilder()
   .setDescription('Tickets: members talk to the leaders privately')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('post').setDescription('Post the Open a ticket button in this channel. Tickets open as private threads here'));
+
+const myGamesCommand = new SlashCommandBuilder()
+  .setName('mygames')
+  .setDescription('My games: each member sees the games they are in a lineup for')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('post').setDescription('Post the My games button in this channel. What it shows, only the member who presses it sees'));
 
 // /setup: for members with Manage Server. Each server sets the bot up for itself; nothing else works until it has.
 const setupCommand = new SlashCommandBuilder()
@@ -766,11 +772,19 @@ async function game(interaction) {
     .catch(error => console.error('Post created, event description not updated:', error.message));
   store.add(post.id, when.start.getTime() + unfollowAfter);
   store.saveLineup(post.id, saved);
+  store.addHistory(post.id, Date.now(), 'Posted by <@' + interaction.user.id + '>: ' + lineupSummary(saved) + '.');
   const warning = (forum.permissionsFor(me).has(PermissionFlagsBits.ManageThreads) ? ''
     : '\nThe bot needs Manage Posts in <#' + forum.id + '> to remove followers ' + unfollowAfter / hour + ' hours after the start.')
     + (canAttach ? '' : '\nThe bot needs Attach Files in <#' + forum.id + '> to add the calendar file for phones.');
   return interaction.editReply('Scheduled for <t:' + unix + ':F>: [' + title + '](' + post.url + ') with an [event](' + event.url + ').' + warning);
 }
+
+// Every member sees it on the post; only leaders get the history when they press it.
+const historyButton = () => new ButtonBuilder().setCustomId('lineup:history').setLabel('History').setEmoji('📜').setStyle(ButtonStyle.Secondary);
+
+// A lineup on one line, for the history: the starters in order (open spots included), then the subs.
+const lineupSummary = saved => saved.spots.map(id => (id ? '<@' + id + '>' : 'open')).join(', ')
+  + (saved.subs.length ? ' · subs: ' + saved.subs.map(id => '<@' + id + '>').join(', ') : '');
 
 // The lineup post's message: the saved top and bottom around the current lineup, with the buttons under it.
 // Take open spot shows while a spot is open, Join subs once the lineup is full; Drop out is always there.
@@ -779,6 +793,7 @@ function lineupMessage(saved) {
     openSpots(saved) ? new ButtonBuilder().setCustomId('lineup:take').setLabel('Take open spot').setStyle(ButtonStyle.Success) : null,
     openSpots(saved) ? null : new ButtonBuilder().setCustomId('lineup:sub').setLabel('Join subs').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('lineup:drop').setLabel('Drop out').setStyle(ButtonStyle.Secondary),
+    historyButton(),
   ].filter(Boolean);
   return {
     content: [saved.head, '', renderLineup(saved), '', saved.foot].join('\n'),
@@ -823,6 +838,7 @@ async function moveGame(interaction) {
   const updated = { ...current, head, foot, watch: current.watch && { seen: current.watch.seen, flagged: [] } };
   store.saveLineup(thread.id, updated);
   store.add(thread.id, when.start.getTime() + unfollowAfter);
+  store.addHistory(thread.id, Date.now(), 'Moved from <t:' + was + ':f> to <t:' + unix + ':f> *(by <@' + interaction.user.id + '>)*.');
   const starter = await thread.messages.fetch(thread.id);
   const hasFile = starter.attachments.some(file => file.name.endsWith('.ics'));
   await starter.edit({
@@ -849,6 +865,7 @@ async function cancelGame(interaction) {
   if (!saved) return interaction.reply({ content: 'This only works in a lineup post made by /game.', flags: MessageFlags.Ephemeral });
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   store.dropLineup(thread.id); // first, so no button press changes it now
+  store.addHistory(thread.id, Date.now(), 'Cancelled *(by <@' + interaction.user.id + '>)*.');
   const eventId = /events\/\d+\/(\d+)/.exec(saved.foot)?.[1];
   if (eventId) {
     await thread.guild.scheduledEvents.delete(eventId).catch(error => {
@@ -858,7 +875,7 @@ async function cancelGame(interaction) {
   const starter = await thread.messages.fetch(thread.id);
   await starter.edit({
     content: '❌ **This game is cancelled.**\n\n' + lineupMessage(saved).content,
-    components: [],
+    components: [new ActionRowBuilder().addComponents(historyButton())], // only the history is left
     allowedMentions: { parse: [] },
   });
   const players = [...saved.spots, ...saved.subs].filter(Boolean);
@@ -887,6 +904,7 @@ async function changeLineup(interaction, change) {
   }
   const updated = { ...saved, ...result.lineup };
   store.saveLineup(thread.id, updated); // saved before any await, so two quick taps cannot both take the same spot
+  store.addHistory(thread.id, Date.now(), result.note + (interaction.isButton() ? ' *(button)*' : ' *(by <@' + interaction.user.id + '> with /lineup)*'));
   const starter = await thread.messages.fetch(thread.id);
   await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
   // Only the member who pressed the button or ran the command sees what changed; the post itself shows everyone.
@@ -935,6 +953,7 @@ const gameStart = saved => Number(/<t:(\d+):F>/.exec(saved?.head ?? '')?.[1]) * 
 
 async function lineupButton(interaction) {
   const id = interaction.user.id;
+  if (interaction.customId === 'lineup:history') return lineupHistory(interaction);
   if (interaction.customId === 'lineup:take' || interaction.customId === 'lineup:sub') {
     const problem = await notOnTeam(interaction.channel, id);
     if (problem) return interaction.reply({ content: problem.replace('<@' + id + '> does', 'You do').replace('<@' + id + '> is', 'You are'), flags: MessageFlags.Ephemeral });
@@ -942,6 +961,29 @@ async function lineupButton(interaction) {
   if (interaction.customId === 'lineup:take') return changeLineup(interaction, lineup => addPlayer(lineup, id));
   if (interaction.customId === 'lineup:sub') return changeLineup(interaction, lineup => addSub(lineup, id));
   if (interaction.customId === 'lineup:drop') return changeLineup(interaction, lineup => removePlayer(lineup, id));
+}
+
+// The History button: every change to this lineup, only to the leader who pressed it. Works after the game too.
+async function lineupHistory(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  if (!await isLeader(interaction)) return reply('Only ' + await leaderNames(interaction.guild) + ' can see the lineup history.');
+  return reply(historyText(interaction.channel.name, store.history(interaction.channel.id)));
+}
+
+// Posts made before the History button get it on start, once: the next redraw would add it anyway.
+async function addHistoryButtons() {
+  for (const threadId of store.liveLineups()) {
+    const saved = store.lineup(threadId);
+    if (!saved) continue;
+    try {
+      const thread = await client.channels.fetch(threadId);
+      const starter = await thread.messages.fetch(thread.id);
+      if (starter.components.some(row => row.components?.some(button => button.customId === 'lineup:history'))) continue;
+      await starter.edit({ ...lineupMessage(store.lineup(threadId) ?? saved), allowedMentions: { parse: [] } });
+    } catch (error) {
+      if (!gone.has(error.code)) console.error('Could not add the History button to ' + threadId + ':', error.message);
+    }
+  }
 }
 
 // /lineup add, sub, remove and swap: a leader changing the lineup of the post they run it in.
@@ -1139,8 +1181,8 @@ function playerForm(saved, emojis = {}, forUser = null) {
 }
 
 // A lineup's 5-minute check. Anyone who left the server comes out (until the followers are cleared). Before the
-// game starts, anyone without the league's role comes out too, and players who take the game's hour off their
-// availability are reported in the post. here: from members(), for the thread's server. days: availability posts already read.
+// game starts, anyone without the league's role comes out too, and so do players who take the game's hour off their
+// availability (or react ❌). here: from members(), for the thread's server. days: availability posts already read.
 async function checkLineup(thread, here, days) {
   const threadId = thread.id;
   await takeOut(thread, saved => removeLeavers(saved, here));
@@ -1172,12 +1214,21 @@ async function checkLineup(thread, here, days) {
   store.saveLineup(threadId, { ...store.lineup(threadId), watch });
   if (!notAvailable.length) return;
   const hourLabel = timeLabel(Math.floor(evening.minutes / 60) * 60);
-  await thread.send({
-    content: '⚠️ ' + notAvailable.map(id => '<@' + id + '>').join(' ') + (notAvailable.length > 1 ? ' are' : ' is')
-      + ' no longer marked available for ' + hourLabel + ' on [the availability post](<' + found.day.url + '>).',
-    allowedMentions: { parse: [] },
-  });
-  console.log('Lineup ' + thread.name + ': ' + notAvailable.length + ' no longer available.');
+  // Everyone gone at once looks like the hour's reactions were cleared or misread: say so, but take nobody out.
+  const members = [...saved.spots, ...saved.subs].filter(Boolean);
+  if (notAvailable.length >= 3 && !members.some(id => available.has(id))) {
+    await thread.send({
+      content: '⚠️ ' + notAvailable.map(id => '<@' + id + '>').join(' ') + ' are no longer marked available for ' + hourLabel
+        + ' on [the availability post](<' + found.day.url + '>). Nobody in the lineup is, so the bot left it as it is.',
+      allowedMentions: { parse: [] },
+    });
+    console.log('Lineup ' + thread.name + ': ' + notAvailable.length + ' no longer available, all at once, so nobody was taken out.');
+    return;
+  }
+  // They come out the same way as /lineup remove: a starter's spot goes to the first sub.
+  await takeOut(thread, current => removeLeavers(current,
+    new Set([...current.spots, ...current.subs].filter(id => id !== null && !notAvailable.includes(id))),
+    'is no longer marked available for ' + hourLabel + ' on [the availability post](<' + found.day.url + '>)'));
 }
 
 // Applies a change that takes players out (removeLeavers), redraws the post and says so in it.
@@ -1187,6 +1238,7 @@ async function takeOut(thread, change) {
   if (!result) return;
   const updated = { ...saved, ...result.lineup };
   store.saveLineup(thread.id, updated);
+  store.addHistory(thread.id, Date.now(), result.note + ' *(automatic)*');
   const starter = await thread.messages.fetch(thread.id);
   await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
   await thread.send({ content: result.note, allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping } });
@@ -1547,6 +1599,33 @@ async function tickets(interaction) {
     : '\n⚠️ @everyone cannot Send Messages in Threads here, so members will not be able to answer in their tickets.'));
 }
 
+// /mygames post: one message with a button. Each member who presses it sees, only to them, the games they are in.
+const myGamesNeeds = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages];
+async function myGamesPost(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const channel = interaction.channel;
+  if (!channel?.isTextBased() || channel.isThread()) return reply('Post it in a text channel.');
+  const missing = channel.permissionsFor(interaction.guild.members.me)?.missing(myGamesNeeds) ?? myGamesNeeds;
+  if (missing.length) return reply('I need ' + permissionList(missing, channel) + ' in this channel.');
+  const button = new ButtonBuilder().setCustomId('mygames:show').setLabel('My games').setEmoji('🎮').setStyle(ButtonStyle.Primary);
+  await channel.send({ content: '🎮 **My games**\nPress the button to see the games you are in a lineup for, as a starter or a sub.'
+    + ' Only you see your list.', components: [new ActionRowBuilder().addComponents(button)] });
+  return reply('Posted the My games button.');
+}
+
+async function myGamesShow(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const games = [];
+  for (const threadId of store.liveLineups()) {
+    const saved = store.lineup(threadId);
+    if (!saved || ![...saved.spots, ...saved.subs].includes(interaction.user.id)) continue;
+    const thread = await client.channels.fetch(threadId).catch(() => null); // a deleted post is dropped by the follower check
+    if (thread?.guildId !== interaction.guildId) continue;
+    games.push({ title: thread.name, url: thread.url, start: gameStart(saved), spots: saved.spots, subs: saved.subs });
+  }
+  return interaction.editReply({ content: myGamesText(interaction.user.id, games, Date.now()), allowedMentions: { parse: [] } });
+}
+
 function ticketForm() {
   const text = new TextInputBuilder().setCustomId('text').setStyle(TextInputStyle.Paragraph).setRequired(true)
     .setMaxLength(ticketTextLimit).setPlaceholder('Your question or issue. It goes to the leaders in a private thread.');
@@ -1790,12 +1869,15 @@ client.on(Events.InteractionCreate, interaction => {
   } else if (interaction.isButton() && interaction.customId === 'ticket:close') {
     label = 'Ticket close';
     run = () => ticketClose(interaction);
+  } else if (interaction.isButton() && interaction.customId === 'mygames:show') {
+    label = 'My games button';
+    run = () => myGamesShow(interaction);
   } else if (interaction.isChatInputCommand() && interaction.commandName === 'setup') {
     label = '/setup';
     run = () => (canSetUp(interaction) ? setup(interaction)
       : interaction.reply({ content: 'Only members with Manage Server can use /setup.', flags: MessageFlags.Ephemeral }));
   } else if (interaction.isChatInputCommand()) {
-    const action = { availability: post, game, lineup, playerinfo: playerInfo, tickets, twitch: twitchSetup }[interaction.commandName];
+    const action = { availability: post, game, lineup, mygames: myGamesPost, playerinfo: playerInfo, tickets, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
@@ -1819,7 +1901,7 @@ client.on(Events.InteractionCreate, interaction => {
   });
 });
 
-const commands = [setupCommand, availabilityCommand, gameCommand, lineupCommand, playerInfoCommand, ticketsCommand, twitchCommand,
+const commands = [setupCommand, availabilityCommand, gameCommand, lineupCommand, myGamesCommand, playerInfoCommand, ticketsCommand, twitchCommand,
   playerInfoUserCommand, playerInfoMessageCommand].map(command => ({ ...command.toJSON(), contexts: [InteractionContextType.Guild] }));
 
 client.on(Events.GuildCreate, guild => console.log('Added to ' + guild.name + ' (' + guild.id + '). It is set up with /setup there.'));
@@ -1839,7 +1921,9 @@ client.once(Events.ClientReady, async ready => {
     for (const { guildId } of store.configs()) {
       if (client.guilds.cache.has(guildId)) refreshPlayerPanel(guildId).catch(error => console.error('Could not redraw the player info list:', error.message));
     }
+    addHistoryButtons().catch(error => console.error('Adding History buttons failed:', error));
     const check = async () => {
+      store.dropOldHistory(Date.now() - 30 * 24 * hour);
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));

@@ -123,3 +123,45 @@ export function watchAvailability(lineup, watch, available) {
 export function reminderDue(saved, start, now, lead = 10 * 60000) {
   return Number.isFinite(start) && start - lead <= now && now < start && saved.reminded !== start;
 }
+
+// What the My games button shows a member, only to them: each game still to come (or under way) that they are in the
+// lineup or subs for, soonest first. games: [{ title, url, start (ms), spots, subs }].
+export function myGamesText(userId, games, now) {
+  const mine = games
+    .map(game => ({ ...game, spot: game.spots.indexOf(userId), sub: game.subs.indexOf(userId) }))
+    .filter(game => Number.isFinite(game.start) && (game.spot >= 0 || game.sub >= 0))
+    .sort((a, b) => a.start - b.start);
+  if (!mine.length) return "You're not in any lineups for games coming up.";
+  const lines = mine.map(game => {
+    const unix = Math.floor(game.start / 1000);
+    const role = game.spot >= 0 ? numbers[game.spot] + ' starting' : '🔄 sub ' + (game.sub + 1);
+    const when = game.start <= now ? 'started <t:' + unix + ':R>' : '<t:' + unix + ':F> (<t:' + unix + ':R>)';
+    return '**[' + game.title + '](' + game.url + ')**\n' + when + ' · ' + role;
+  });
+  const head = '**Your games** (' + mine.length + ')\n\n';
+  // A message holds 2,000 characters: the soonest games come first, and the rest are counted.
+  const shown = [];
+  for (const line of lines) {
+    const rest = lines.length - shown.length - 1;
+    if ((head + [...shown, line].join('\n\n') + (rest ? '\n\n…and ' + rest + ' more' : '')).length > 2000) break;
+    shown.push(line);
+  }
+  const more = lines.length - shown.length;
+  return head + shown.join('\n\n') + (more ? '\n\n…and ' + more + ' more' : '');
+}
+
+// What the History button shows a leader: every change to the lineup, oldest first, each with its time.
+// entries: [{ at (ms), text }]. When it outgrows a message, the latest changes are kept and the earlier ones counted.
+export function historyText(title, entries) {
+  if (!entries.length) return 'No changes saved for **' + title + '** yet. Changes are saved from when the History button was added.';
+  const lines = entries.map(entry => '<t:' + Math.floor(entry.at / 1000) + ':f> · ' + entry.text);
+  const head = '📜 **' + title + '**: lineup history\n\n';
+  const shown = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const earlier = i;
+    if ((head + (earlier ? '…' + earlier + ' earlier\n' : '') + [lines[i], ...shown].join('\n')).length > 2000) break;
+    shown.unshift(lines[i]);
+  }
+  const earlier = lines.length - shown.length;
+  return head + (earlier ? '…' + earlier + ' earlier\n' : '') + shown.join('\n');
+}

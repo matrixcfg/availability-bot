@@ -150,3 +150,13 @@ test('retitle swaps the date and time and keeps the rest', () => {
   assert.equal(retitle('[TEST] NØX vs .Gov (BO3) 12/12 @ 11pm ET', { date, minutes: 21 * 60, zone: 'ET' }),
     '[TEST] NØX vs .Gov (BO3) 12/10 @ 9pm ET');
 });
+
+test('withOpponent swaps the other team and keeps the rest', async () => {
+  const { withOpponent } = await import('./game.mjs');
+  assert.equal(withOpponent('NØX vs TBD 12/29 @ 9pm ET', 'PHRP'), 'NØX vs PHRP 12/29 @ 9pm ET');
+  assert.equal(withOpponent('[TEST] NØX vs TBD (Chall) 12/29 @ 10:30pm ET', '5*'), '[TEST] NØX vs 5* (Chall) 12/29 @ 10:30pm ET');
+  assert.equal(withOpponent('PXL: NØX vs TBD (Weekly)', 'NF'), 'PXL: NØX vs NF (Weekly)');
+  assert.equal(withOpponent('PXL game: NØX vs Some Team.', 'NF'), 'PXL game: NØX vs NF.');
+  assert.equal(withOpponent('NØX vs TBD', 'Gang'), 'NØX vs Gang');
+  assert.equal(withOpponent('Practice', 'Gang'), 'Practice');
+});

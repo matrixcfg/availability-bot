@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomInt } from 'node:crypto';
-import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
+import { emojiSlot, gameEvening, gameTitle, googleCalendarUrl, icsEvent, mentionsDate, pickLineup, resolveGame, retitle, withOpponent, slotIndex, teamSizes, timeLabel, zonedParts, zoneLabel } from './game.mjs';
 import { closingText, isClosing, nudgeDirectMessage, nudgeMessage, planWeeks, postDay, reactedEveryDay, toUnmark, weekPosts } from './availability.mjs';
 import { openStore } from './store.mjs';
 import {
@@ -146,6 +146,8 @@ const lineupCommand = new SlashCommandBuilder()
   .addSubcommand(sub => sub.setName('move').setDescription('Move this game: the title, event, calendar links and reminders follow')
     .addStringOption(option => option.setName('date').setDescription('e.g. 12/12 or saturday').setRequired(true))
     .addStringOption(option => option.setName('time').setDescription("The server's time zone, e.g. 9pm or 10:30pm").setRequired(true)))
+  .addSubcommand(sub => sub.setName('opponent').setDescription('Change the other team: the title, event and calendar links follow')
+    .addStringOption(option => option.setName('team').setDescription('The other team, e.g. 5*').setRequired(true).setMaxLength(40)))
   .addSubcommand(sub => sub.setName('cancel').setDescription('Cancel this game: deletes its event and marks the post cancelled'));
 
 const twitchCommand = new SlashCommandBuilder()
@@ -900,6 +902,49 @@ async function moveGame(interaction) {
     .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
 }
 
+// /lineup opponent: the other team changes in the post's title, its event and its calendar links.
+async function changeOpponent(interaction) {
+  const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const thread = interaction.channel;
+  const saved = thread?.isThread() ? store.lineup(thread.id) : null;
+  if (!saved) return reply('This only works in a lineup post made by /game.');
+  const team = interaction.options.getString('team', true).trim().replace(/\s+/g, ' ');
+  if (!team) return reply('Give the other team, e.g. `5*`.');
+  const title = withOpponent(thread.name, team);
+  if (title === thread.name) return reply(/\bvs\b/i.test(thread.name) ? 'The other team is **' + team + '** already.' : 'This post has no "vs" in its title to change.');
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const was = thread.name;
+  const eventId = /events\/\d+\/(\d+)/.exec(saved.foot)?.[1];
+  let event = eventId ? await thread.guild.scheduledEvents.fetch(eventId).catch(() => null) : null;
+  if (event) {
+    event = await event.edit({ name: withOpponent(event.name, team), description: event.description?.split('\n').map(line => withOpponent(line, team)).join('\n') });
+  }
+  const start = new Date(gameStart(saved));
+  const game = {
+    title: event?.name ?? title,
+    start,
+    end: new Date(start.getTime() + gameLength),
+    details: (event?.description?.split('\n')[0] ?? '') + ' Lineup: ' + thread.url + (event ? ' · Event: ' + event.url : ''),
+    location: event?.entityMetadata?.location ?? '',
+  };
+  const calendar = googleCalendarUrl(game);
+  const current = store.lineup(thread.id) ?? saved;
+  const updated = { ...current, foot: current.foot.split('\n')
+    .map(line => line.replace(/\[Google Calendar\]\(<[^>]*>\)/, '[Google Calendar](<' + calendar + '>)')).join('\n') };
+  store.saveLineup(thread.id, updated);
+  store.addHistory(thread.id, Date.now(), 'Opponent changed to **' + team.replace(/[*_`~|]/g, '\\$&') + '** *(by <@' + interaction.user.id + '>)*.');
+  const starter = await thread.messages.fetch(thread.id);
+  const hasFile = starter.attachments.some(file => file.name.endsWith('.ics'));
+  await starter.edit({
+    ...lineupMessage(updated),
+    allowedMentions: { parse: [] },
+    ...(hasFile ? { attachments: [], files: [new AttachmentBuilder(Buffer.from(icsEvent({ ...game, uid: (eventId ?? thread.id) + '@availability-bot' })), { name: 'add-to-calendar.ics' })] } : {}),
+  });
+  await interaction.editReply('The other team is now **' + team + '**.' + (event ? '' : ' (Its Discord event was not found, so only the post changed.)'));
+  // Last, and not waited for: Discord allows few renames, and a held one should not hold up the rest.
+  thread.setName(title).catch(error => console.error('Could not rename "' + was + '":', error.message));
+}
+
 // /lineup cancel: the event goes, the post says so and loses its buttons, and the lineup stops changing.
 async function cancelGame(interaction) {
   const thread = interaction.channel;
@@ -1034,6 +1079,7 @@ async function lineup(interaction) {
   const sub = interaction.options.getSubcommand();
   if (sub === 'move') return moveGame(interaction);
   if (sub === 'cancel') return cancelGame(interaction);
+  if (sub === 'opponent') return changeOpponent(interaction);
   for (const name of sub === 'swap' ? ['out', 'in'] : ['player']) {
     if (player(name).bot) return interaction.reply({ content: 'Bots cannot be in a lineup.', flags: MessageFlags.Ephemeral });
   }

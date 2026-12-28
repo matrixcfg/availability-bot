@@ -92,6 +92,7 @@ Leaders can change anyone with `/lineup`, run inside the game's post:
 | `/lineup remove player:@X` | Takes X out of the lineup or the subs; for a starter, the first sub moves up, or the spot opens |
 | `/lineup swap out:@A in:@B` | Puts B in A's spot; if B was a sub, A takes B's place on the subs |
 | `/lineup move date: time:` | Moves the game: the title, Discord event, calendar links and file, and the follower clearing all follow, and the lineup is pinged with the new time |
+| `/lineup opponent team:` | Changes the other team, e.g. once a `TBD` game has one: the title, Discord event, calendar links and file follow |
 | `/lineup cancel` | Cancels the game: deletes its Discord event, marks the post cancelled, takes its buttons off (all but **History**) and pings the lineup |
 
 ![A Leader swapping a starter for a sub with /lineup](docs/images/lineup-command.png)

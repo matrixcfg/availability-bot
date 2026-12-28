@@ -188,6 +188,12 @@ export function zonedParts(at, timezone) {
   };
 }
 
+// A game's text (post title, event name or description) with another opponent: the words after the first "vs" up to a
+// note in brackets, the date, a full stop or the end. Returns the text unchanged when it has no "vs".
+export function withOpponent(text, opponent) {
+  return String(text).replace(/(\bvs\.?\s+)(.+?)(?=\s+\([^()]*\)|\s+\d{1,2}\/\d{1,2}\s+@\s|\.$|$)/i, (_, vs) => vs + opponent).slice(0, 100);
+}
+
 // A game post's title with a new date and time: everything before the date (matchup, note, [TEST]) stays.
 export function retitle(title, { date, minutes, zone }) {
   const base = title.replace(/ \d{1,2}\/\d{1,2} @ \S+ \S+$/, '');

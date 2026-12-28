@@ -1,0 +1,63 @@
+# Scoreboard worker
+
+This worker finds the final Search and Destroy scoreboards in a Twitch VOD and keeps a lossless PNG of each. The bot
+(`scoreboards.mjs`) sends it jobs over the LAN and posts the results. It is ordinary code: no AI service is called
+and nothing is paid per scan.
+
+- `server.py`: the HTTP API and the job queue. Jobs are kept on disk, so a restart picks up where it was.
+- `detect.py`: the two-pass detector. Its docstring says how it works.
+- `templates/`: crops of the game's interface (the SEARCH AND DESTROY box, the VICTORY and DEFEAT headings, the
+  lobby's mode line) and the score digits 0 to 6, all at 1280x720.
+- `maps.txt`: known map names. A reading a letter or two off becomes the listed spelling; add new maps as they come out.
+- `scoreboard-worker.service`: the systemd unit.
+
+## Needs
+
+- Linux with an NVIDIA GPU passed through, or the CPU, which is slower.
+- ffmpeg, Tesseract (`tesseract-ocr`), and Python 3.11 or newer.
+- A venv with `numpy`, `opencv-python-headless`, `pytesseract` and `yt-dlp`.
+- `/etc/scoreboard-worker/env` with:
+
+  ```
+  SCOREBOARD_SECRET=<64 hex characters>
+  SCOREBOARD_BIND=0.0.0.0:8765
+  SCRATCH=/scratch
+  ```
+
+  The secret is the only thing protecting the port. The bot sends it as `SCOREBOARD_WORKER_SECRET`.
+
+## Installing or updating
+
+```
+scp server.py detect.py scoreboard@<worker>:/opt/scoreboard-worker/app/
+scp maps.txt scoreboard@<worker>:/opt/scoreboard-worker/app/
+scp templates/*.png scoreboard@<worker>:/opt/scoreboard-worker/app/templates/
+ssh scoreboard@<worker> sudo systemctl restart scoreboard-worker
+ssh scoreboard@<worker> sudo journalctl -u scoreboard-worker -n 200 --no-pager
+```
+
+## How well it works
+
+The test VOD is a 71-minute clan battle of four games. On a GTX 1650 SUPER:
+
+- **Twitch download (1080p60 H.264, the best Twitch offers for this VOD):** all four games were found with the right
+  times, results, scores and maps. One losing score was read correctly but flagged as hard to read. Downloading and
+  scanning took about 5 minutes.
+- **Original upload (1440p60 HEVC):** the same four games, with nothing flagged, in 92 seconds.
+- **Score digits:** all 80 read correctly. That's 72 from the round and final screens at 1440p, and 8 from the final
+  screens at 1080p.
+
+Anything it isn't sure of is posted with a ⚠️ and the reason, for a leader to check:
+
+- a heading that doesn't read as VICTORY or DEFEAT,
+- a winner's score that isn't 6,
+- a losing score it can't read,
+- no lobby map card before the game.
+
+## Limits
+
+- It needs a 16:9 VOD with Modern Warfare's layout. If a game update moves the scoreboard, the templates have to be
+  cut again from a new VOD.
+- Our team is the left side of the scoreboard. That is the side of the player whose stream it is.
+- The map comes from the private match lobby's map card. Without one before the game, the map is left blank and the
+  game is flagged.

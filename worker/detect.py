@@ -1,0 +1,362 @@
+"""Finds the final Search and Destroy scoreboards in a VOD and saves the clearest frame of each, untouched.
+
+Pass 1 reads only the keyframes (one every 2 seconds on Twitch) at half resolution, so a 71-minute VOD takes about a
+minute. A frame is a final scoreboard when it has the boxed SEARCH AND DESTROY label with VICTORY beside it on the
+left or DEFEAT on the right. ROUND WIN and ROUND LOSS screens look the same apart from that heading, so the heading
+decides, and OCR of the heading and the winner's 6 confirm it. Keyframes of the same scoreboard are one game.
+
+Pass 2 decodes every frame around each game at full resolution, keeps the ones where the scoreboard is fully drawn
+and still (the digits glitch while they animate in), and picks the sharpest. That frame is written as a lossless PNG
+exactly as decoded: nothing is drawn on it, scaled or touched up. The scores are read from it with OCR.
+
+The map is not on the final scoreboard. It is read from the private match lobby's map card, the last one shown between
+the previous game's scoreboard and this one.
+
+The layout is Modern Warfare's at 16:9; coordinates are in a 1280x720 frame and scaled for others.
+"""
+
+import json
+import re
+import subprocess
+from collections import Counter
+from difflib import SequenceMatcher
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytesseract
+
+TEMPLATES = Path(__file__).parent / 'templates'
+MAPS_FILE = Path(__file__).parent / 'maps.txt'
+W, H = 1280, 720
+
+
+def _template(name):
+    image = cv2.imread(str(TEMPLATES / name), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise RuntimeError('missing template ' + name)
+    return image
+
+
+BOX = _template('box.png')
+VICTORY = _template('victory.png')
+DEFEAT = _template('defeat.png')
+LOBBY_MODE = _template('lobby_mode.png')
+
+# Search areas, (x0, y0, x1, y1) in the 1280x720 frame, a little larger than the templates so small shifts still match.
+BOX_LEFT, BOX_RIGHT = (40, 115, 290, 175), (1000, 115, 1240, 175)
+HEAD_LEFT, HEAD_RIGHT = (30, 30, 320, 130), (980, 30, 1260, 130)
+LOBBY_AREA = (80, 620, 400, 675)
+# Where the numbers and the table are, for picking the clearest frame.
+DIGIT_LEFT, DIGIT_RIGHT = (420, 190, 520, 310), (760, 190, 860, 310)
+TABLE = (60, 390, 1220, 560)
+# The lobby card's map name, in the 1280x720 frame.
+MAP_NAME = (100, 611, 380, 644)
+
+BOX_MIN = 0.9
+HEAD_MIN = 0.75
+GAP = 60  # seconds: keyframes of a final scoreboard closer than this are the same game
+STILL = 2.0  # mean pixel change between frames below which the scoreboard has stopped moving
+
+
+def _match(gray, template, area):
+    x0, y0, x1, y1 = area
+    return float(cv2.matchTemplate(gray[y0:y1, x0:x1], template, cv2.TM_CCOEFF_NORMED).max())
+
+
+def classify(gray):
+    """'victory', 'defeat' or None for a 1280x720 grey frame."""
+    if _match(gray, BOX, BOX_LEFT) >= BOX_MIN and _match(gray, VICTORY, HEAD_LEFT) >= HEAD_MIN:
+        return 'victory'
+    if _match(gray, BOX, BOX_RIGHT) >= BOX_MIN and _match(gray, DEFEAT, HEAD_RIGHT) >= HEAD_MIN:
+        return 'defeat'
+    return None
+
+
+def _probe(video):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                          'stream=width,height:format=duration', '-of', 'json', str(video)],
+                         capture_output=True, text=True, check=True).stdout
+    info = json.loads(out)
+    stream = info['streams'][0]
+    return int(stream['width']), int(stream['height']), float(info['format']['duration'])
+
+
+def _decode(video, size, start=None, length=None, keyframes=False, colour=False):
+    """Yields (time, frame) from ffmpeg, decoding on the GPU when it can. Times of keyframes come from showinfo."""
+    width, height = size
+    channels = 3 if colour else 1
+    # showinfo prints each frame's time at the info level, on stderr.
+    command = ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'info', '-hwaccel', 'auto']
+    if keyframes:
+        command += ['-skip_frame', 'nokey']
+    if start is not None:
+        command += ['-ss', '%.3f' % start]
+    if length is not None:
+        command += ['-t', '%.3f' % length]
+    command += ['-i', str(video), '-an', '-sn', '-fps_mode', 'passthrough']
+    filters = 'showinfo' + (',scale=%d:%d' % (width, height) if size != _native(video) else '')
+    command += ['-vf', filters, '-f', 'rawvideo', '-pix_fmt', 'bgr24' if colour else 'gray', '-']
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    times = _Times(process.stderr)
+    frame_bytes = width * height * channels
+    try:
+        while True:
+            data = process.stdout.read(frame_bytes)
+            if len(data) < frame_bytes:
+                break
+            frame = np.frombuffer(data, np.uint8).reshape((height, width, channels) if colour else (height, width))
+            yield (start or 0) + times.next(), frame
+    finally:
+        process.stdout.close()
+        process.kill()
+        process.wait()
+
+
+_native_sizes = {}
+
+
+def _native(video):
+    if video not in _native_sizes:
+        _native_sizes[video] = _probe(video)[:2]
+    return _native_sizes[video]
+
+
+class _Times:
+    """Frame times from ffmpeg's showinfo lines on stderr, read as frames arrive."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def next(self):
+        for raw in self.stream:
+            line = raw.decode(errors='replace')
+            found = re.search(r'pts_time:\s*([\d.]+)', line)
+            if found and 'Parsed_showinfo' in line:
+                return float(found.group(1))
+        return 0.0
+
+
+def _area(image, area, scale):
+    x0, y0, x1, y1 = (round(value * scale) for value in area)
+    return image[y0:y1, x0:x1]
+
+
+def _ocr(image, config):
+    return pytesseract.image_to_string(image, config=config).strip()
+
+
+def read_heading(frame, result, scale):
+    """OCR of the heading, as a check: True when it says VICTORY or DEFEAT."""
+    area = HEAD_LEFT if result == 'victory' else HEAD_RIGHT
+    gray = cv2.cvtColor(_area(frame, area, scale), cv2.COLOR_BGR2GRAY)
+    text = _ocr(cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1], '--psm 7')
+    return re.sub(r'[^A-Z]', '', text.upper())
+
+
+def digit_shape(crop, brightness, kernel, keep=None):
+    """The big score's shape in a colour crop: white on black, 40x64, or None. The digits are saturated blue or red.
+    The loser's is dimmer, with scanlines through it and a fainter ghost copy beside it: pixels dimmer than
+    `brightness` times the crop's brightest are dropped (the ghost), and a `kernel` closing fills the scanlines.
+    When the ghost is as bright as the digit it joins it; it is always on the outer side (left of our score, right of
+    theirs), so keep='left' or 'right' keeps only a digit's width on the inner side."""
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    saturated = hsv[:, :, 1] > 80
+    if not saturated.any():
+        return None
+    value = np.where(saturated, hsv[:, :, 2], 0).astype(np.uint8)
+    otsu, _ = cv2.threshold(value[saturated], 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    level = max(otsu, 90, brightness * np.percentile(value[saturated], 99))
+    mask = ((value > level) & saturated).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones(kernel, np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if count < 2:
+        return None
+    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x, y, w, h = stats[biggest, :4]
+    if h < crop.shape[0] * 0.4:
+        return None
+    shape = np.where(labels[y:y + h, x:x + w] == biggest, 255, 0).astype(np.uint8)
+    width = round(h * DIGIT_ASPECT)
+    if keep and w > width:
+        shape = shape[:, :width] if keep == 'left' else shape[:, w - width:]
+    return cv2.resize(shape, (40, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+# Digit shapes cut from round-end screens of the test VOD, one or two of each, in the 40x64 form above.
+DIGITS = [(int(path.stem.split('-')[1]), cv2.imread(str(path), cv2.IMREAD_GRAYSCALE).astype(np.float32))
+          for path in sorted(TEMPLATES.glob('digit-*.png'))]
+# Tried in order until one reads confidently. On the 72 scores of the test VOD's round and final screens the first
+# reads all but a thin dim 1, which the second gets.
+DIGIT_STEPS = [(0.7, (7, 7)), (0.6, (13, 3)), (0.0, (13, 3))]
+DIGIT_ASPECT = 0.56  # a digit's width for its height, in this font
+
+
+def read_digit(frame, area, scale):
+    """The big team score in that area as (digit, sure), or (None, False). A digit is sure when its shape matches one
+    clearly (0.6, and 0.05 ahead of the next digit). Failing that, the best of the weaker matches, when it is still
+    well ahead of the next (0.35, and 0.1 ahead), comes back not sure, so the game is flagged for a leader to check."""
+    crop = _area(frame, area, scale)
+    inner = 'left' if area == DIGIT_RIGHT else 'right'
+    guess = None
+    for brightness, kernel, keep in [step + (None,) for step in DIGIT_STEPS] + [step + (inner,) for step in DIGIT_STEPS]:
+        shape = digit_shape(crop, brightness, kernel, keep)
+        if shape is None:
+            continue
+        scores = {}
+        for digit, template in DIGITS:
+            score = float(cv2.matchTemplate(shape, template, cv2.TM_CCOEFF_NORMED)[0, 0])
+            scores[digit] = max(scores.get(digit, -1.0), score)
+        (best, score), (_, second) = sorted(scores.items(), key=lambda item: -item[1])[:2]
+        if score >= 0.6 and score - second >= 0.05:
+            return best, True
+        if score >= 0.35 and score - second >= 0.1 and (guess is None or score - second > guess[1]):
+            guess = (best, score - second)
+    return (guess[0], False) if guess else (None, False)
+
+
+def read_map(gray_full):
+    """The map name on the lobby card, upper case as shown, or None. The name is a light grey a little brighter than
+    anything around it on the card, so only pixels within a few levels of the crop's brightest are kept."""
+    scale = gray_full.shape[1] / W
+    crop = _area(gray_full, MAP_NAME, scale)
+    if scale < 2:
+        crop = cv2.resize(crop, None, fx=2 / scale, fy=2 / scale, interpolation=cv2.INTER_CUBIC)
+    level = max(100, np.percentile(crop, 99) - 10)
+    binary = cv2.copyMakeBorder(np.where(crop > level, 0, 255).astype(np.uint8), 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
+    text = re.sub(r'[^A-Z0-9 ]', '', _ocr(binary, '--psm 7 -c tessedit_char_whitelist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "').upper())
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text if 3 <= len(text.replace(' ', '')) <= 24 else None
+
+
+def map_before(readings, before, after=0):
+    """The map of a game that ended at `before`: from the last lobby visit before it (readings closer than a minute
+    apart), the last run of readings that agree, by vote, so one misread letter does not win. The host can change the
+    map while everyone waits, and the card shows the last game's map at first, so only the end of the visit counts."""
+    visit = []
+    for at, name in readings:
+        if at <= after:  # from before the previous game ended: a game with no lobby card of its own gets no map
+            continue
+        if at >= before:
+            break
+        if visit and at - visit[-1][0] > GAP:
+            visit = []
+        visit.append((at, name))
+    if not visit:
+        return None
+    similar = lambda a, b: SequenceMatcher(None, a, b).ratio() >= 0.7
+    run = [visit[-1][1]]
+    for _, name in reversed(visit[:-1]):
+        if not similar(name, run[0]):
+            break
+        run.append(name)
+    return known_map(Counter(run).most_common(1)[0][0])
+
+
+def known_map(name):
+    """A map name as maps.txt spells it when the reading is close to one (a letter or two off), else as read."""
+    known = [line.strip() for line in MAPS_FILE.read_text().splitlines() if line.strip() and not line.startswith('#')] \
+        if MAPS_FILE.exists() else []
+    if not known:
+        return name.title()
+    same = lambda each: SequenceMatcher(None, name.replace(' ', '').upper(), each.replace(' ', '').upper()).ratio()
+    best = max(known, key=same)
+    return best if same(best) >= 0.75 else name.title()
+
+
+def _clearness(gray):
+    """How sharp the numbers and table are: the variance of the Laplacian."""
+    parts = [_area(gray, area, gray.shape[1] / W) for area in (DIGIT_LEFT, DIGIT_RIGHT, TABLE)]
+    return float(sum(cv2.Laplacian(part, cv2.CV_64F).var() for part in parts))
+
+
+def pass_one(video, duration, progress):
+    """Final scoreboard keyframes [(time, result)] and lobby map readings [(time, map)]."""
+    finals, maps = [], []
+    last_lobby = -999
+    for at, gray in _decode(video, (W, H), keyframes=True):
+        progress('Pass 1: %d%%' % min(99, 100 * at / max(duration, 1)))
+        result = classify(gray)
+        if result:
+            finals.append((at, result))
+        elif at - last_lobby >= 10 and _match(gray, LOBBY_MODE, LOBBY_AREA) >= 0.8:
+            last_lobby = at
+            # The name is read from a full resolution frame: small text at half size reads badly.
+            for _, full in _decode(video, _native(video), start=at, length=0.05):
+                name = read_map(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY) if full.ndim == 3 else full)
+                if name:
+                    maps.append((at, name))
+                break
+    return finals, maps
+
+
+def group(finals):
+    """[[first, last, result]] per game from the final scoreboard keyframes."""
+    games = []
+    for at, result in finals:
+        if games and at - games[-1][1] <= GAP and games[-1][2] == result:
+            games[-1][1] = at
+        else:
+            games.append([at, at, result])
+    return games
+
+
+def best_frame(video, first, last, result, duration):
+    """The clearest still frame of a final scoreboard, at full resolution: (time, bgr frame) or None."""
+    start = max(0.0, first - 3)
+    length = min(duration, last + 4) - start
+    native = _native(video)
+    scale = native[0] / W
+    best, previous = None, None
+    for at, frame in _decode(video, native, start=start, length=length, colour=True):
+        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (W, H), interpolation=cv2.INTER_AREA)
+        moving = None if previous is None else float(np.mean(cv2.absdiff(small, previous)))
+        previous = small
+        if classify(small) != result or moving is None or moving > STILL:
+            continue
+        clear = _clearness(small)
+        if best is None or clear > best[0]:
+            best = (clear, at, frame.copy())
+    return (best[1], best[2]) if best else None
+
+
+def scan(video, folder, progress):
+    """[{offset, result, us, them, map, review, why, file}] for each completed game, oldest first. Each PNG is saved in
+    folder under its file name."""
+    video = Path(video)
+    width, height, duration = _probe(video)
+    if abs(width / height - 16 / 9) > 0.02:
+        raise RuntimeError('the VOD is %dx%d; only 16:9 is supported' % (width, height))
+    scale = width / W
+    finals, maps = pass_one(video, duration, progress)
+    games = group(finals)
+    found = []
+    for number, (first, last, result) in enumerate(games, 1):
+        progress('Pass 2: game %d of %d' % (number, len(games)))
+        picked = best_frame(video, first, last, result, duration)
+        if not picked:
+            continue
+        at, frame = picked
+        why = []
+        heading = read_heading(frame, result, scale)
+        if heading not in ('VICTORY', 'DEFEAT'):
+            why.append('heading read as "%s"' % heading)
+        (us, us_sure), (them, them_sure) = read_digit(frame, DIGIT_LEFT, scale), read_digit(frame, DIGIT_RIGHT, scale)
+        winner, loser, loser_sure = (us, them, them_sure) if result == 'victory' else (them, us, us_sure)
+        if winner != 6:
+            why.append("the winner's score didn't read as 6")
+        if loser is None or loser > 5:
+            why.append("the losing score couldn't be read")
+            loser = None
+        elif not loser_sure:
+            why.append('the losing score (%d) was hard to read' % loser)
+        us, them = (6, loser) if result == 'victory' else (loser, 6)
+        name = map_before(maps, first, games[number - 2][1] if number > 1 else 0)
+        if not name:
+            why.append('map not found in the lobby')
+        file = 'game-%d.png' % number
+        if not cv2.imwrite(str(Path(folder) / file), frame, [cv2.IMWRITE_PNG_COMPRESSION, 6]):
+            raise RuntimeError('could not save ' + file)
+        found.append({'offset': round(at, 2), 'result': result, 'us': us, 'them': them, 'map': name,
+                      'review': bool(why), 'why': '; '.join(why) or None, 'file': file})
+    return found

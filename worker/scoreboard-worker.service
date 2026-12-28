@@ -1,0 +1,17 @@
+[Unit]
+Description=Roll Call scoreboard worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=scoreboard
+WorkingDirectory=/opt/scoreboard-worker/app
+EnvironmentFile=/etc/scoreboard-worker/env
+# yt-dlp is kept current: Twitch changes break old versions.
+ExecStartPre=/opt/scoreboard-worker/venv/bin/pip install --quiet --upgrade yt-dlp
+ExecStart=/opt/scoreboard-worker/venv/bin/python server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

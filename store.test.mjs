@@ -209,3 +209,25 @@ test('lineup history is kept per post, oldest first, until it is old', () => {
   assert.deepEqual(store.history('t'), [{ at: 2000, text: 'second' }]);
   assert.deepEqual(store.history('u'), []);
 });
+
+test('scoreboard scans: add, change, find and list', () => {
+  const store = openStore(':memory:');
+  const id = store.addScan({ guildId: 'g', streamId: 's1', userId: 'u', startedAt: 1000, state: 'live' });
+  assert.equal(store.scanByStream('s1').id, id);
+  assert.deepEqual(store.scan(id).links, []);
+  store.updateScan(id, { links: [{ threadId: 't', title: 'NØX vs X 1/1 @ 8pm ET', start: 5, seenAt: 6 }], state: 'waiting' });
+  assert.equal(store.scan(id).links[0].threadId, 't');
+  store.updateScan(id, { videoId: 'v1', state: 'queued' });
+  assert.equal(store.scanByVideo('v1').id, id);
+  const other = store.addScan({ guildId: 'g', videoId: 'v2', state: 'queued' });
+  assert.deepEqual(store.activeScans().map(scan => scan.id), [id, other]);
+  store.updateScan(id, { state: 'done' });
+  assert.deepEqual(store.activeScans().map(scan => scan.id), [other]);
+  assert.deepEqual(store.recentScans('g').map(scan => scan.id), [other, id]);
+  assert.throws(() => store.addScan({ guildId: 'g', videoId: 'v2', state: 'queued' }), /UNIQUE/);
+  assert.throws(() => store.updateScan(id, { nope: 1 }), /No scan field/);
+  store.updateScan(other, { state: 'cancelled' });
+  store.dropOldScans(Date.now() + 1);
+  assert.equal(store.scan(other), null);
+  assert.equal(store.scan(id).state, 'done');
+});

@@ -130,6 +130,45 @@ A stream that drops and comes back within 3 minutes keeps its post. A post delet
 
 To set it up, register an application at the [Twitch developer console](https://dev.twitch.tv/console/apps): any name, OAuth Redirect URL `http://localhost`, category Chat Bot, client type Confidential. Create a secret, then put the Client ID and secret in `.env` as `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`. One app serves every server. The bot needs View Channel, Send Messages and Embed Links in the posts channel.
 
+## Scoreboard screenshots
+
+Clan battles need the final scoreboard of every game as proof. The bot finds them in the VOD of the stream. A
+scoreboard worker on a GPU machine does the scan; see [worker/README.md](worker/README.md). It's ordinary code, with
+no AI service and nothing paid per scan. Only servers the bot's owner allows get it (`SCOREBOARD_GUILDS`), because
+the worker is the owner's machine.
+
+**How it works**
+
+1. While the scoreboard channel is live, the bot matches the stream title to a lineup post by the opponent:
+   `NØX vs Other Team` matches the post `NØX vs Other Team 12/27 @ 8pm EST`. Case, spaces and punctuation don't
+   matter, but `Ø` and `*` do. Only games starting from 6 hours before to 3 hours after count.
+2. If the title names no game, the bot picks the one lineup game the streamer was in that started during the stream,
+   and says it matched by time. If there's more than one, it doesn't guess.
+3. Once the stream has been offline for 10 minutes and Twitch's VOD of it has stopped growing, the worker downloads
+   the VOD and finds the final scoreboards.
+4. Progress shows in one message in the lineup post, edited as it goes.
+5. The results go in the lineup post and in the results channel. First comes a summary: games played, the series
+   score and a VOD link. Then one message per game, giving the map, Victory or Defeat, the score and a timestamp
+   link, with the screenshot attached exactly as it came from the video.
+6. Anything the worker isn't sure of is marked ⚠️ with the reason, for a leader to check.
+
+If the stream's title changes to a second opponent, each game goes to its own lineup post. A stream that drops and
+restarts makes two VODs, and each posts its own games. If Twitch never posts a VOD (**Store past broadcasts** is
+off), the bot says so in the lineup post after 3 hours. Each stream and each VOD is scanned once; a scan that keeps
+failing is tried 6 times over about 90 minutes.
+
+| Command (leaders) | Does |
+| --- | --- |
+| `/scoreboards setup twitch:<channel> channel:#results` | Whose streams are the games, and the results channel |
+| `/scoreboards scan vod:<link> [game:<lineup post>]` | Scans a VOD now, e.g. a game that wasn't streamed with the right title |
+| `/scoreboards status` | The latest scans and how they're going |
+| `/scoreboards cancel scan:<n>` | Stops a scan |
+| `/scoreboards retry scan:<n>` | Runs a scan again |
+| `/scoreboards off` | Stops watching for game streams |
+
+The bot needs Send Messages and Attach Files in the results channel, and Send Messages in Posts and Attach Files in
+the lineup forums.
+
 ## Player info
 
 `/playerinfo post`, run in a channel such as #player-info, posts a list of everyone's Activision ID, platform and Twitch with an **Add / update my info** button. Anyone can press it: a form opens (only they see it) asking for their Activision ID (`Name#1234567`), platform (PC, PlayStation or Xbox) and Twitch (optional), filled in with what they gave before. The list is sorted A to Z, ends with how many players are on each platform, and is redrawn after every change.
@@ -201,6 +240,7 @@ Keep the process running: besides answering commands, it posts and clears the av
 
 - `DISCORD_TOKEN`: the bot's token.
 - `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`: the Twitch application's ID and secret. Leave them unset to turn go-live posts off everywhere.
+- `SCOREBOARD_WORKER_URL` (like `http://<worker address>:8765`), `SCOREBOARD_WORKER_SECRET` and `SCOREBOARD_GUILDS` (server IDs, comma-separated): scoreboard screenshots. Without all three, and Twitch, `/scoreboards` isn't there.
 - `DATA_DIR`: where the bot keeps `bot.db`, the SQLite file holding each server's setup, the lineups, which posts still need clearing, which availability weeks the bot posted, each server's Twitch list and player info, and which patch notes it has handled. Default `data`.
 - `DISCORD_GUILD_ID`: only for a bot that ran before servers had their own setup. The first time the new version starts, it moves that server's old settings (`CBL_FORUM_ID`, `CBL_ROLE`, `CBL_AVAILABILITY_ID`, the same for `PXL`, `TEAM_NAME`, `POLL_TIMEZONE`, `LEADER_ROLE`, `LINEUP_ROLES`, `TWITCH_CHANNEL_ID`, `TWITCH_ROLE`, `PATCHNOTES_CHANNEL_ID`, `PATCHNOTES_ROLE` and `SLOT_EMOJIS`) and its player info, Twitch list and open tickets into that server's setup. After that those settings are not read again: change them with `/setup`.
 
@@ -223,6 +263,7 @@ Every push to `main` on GitHub also builds the image and publishes it as `ghcr.i
 - `bot.mjs` registers the commands, posts the availability messages and reactions, and creates the game events and posts.
 - `week.mjs` reads dates and works out which weeks should be up, and when.
 - `availability.mjs` decides which weeks to post in an availability channel and which of the bot's old posts to remove, and writes the nudge for players who haven't reacted.
+- `scoreboards.mjs` matches streams to lineup games, talks to the scoreboard worker and writes the results posts. `worker/` is the worker itself (Python).
 - `twitch.mjs` talks to the Twitch API, decides when a live post goes up, is redrawn or comes down, and lays it out.
 - `patchnotes.mjs` reads callofduty.com's patch notes, picks out what is new for multiplayer, and lays out the posts.
 - `game.mjs` reads `/game` times and builds the post titles.

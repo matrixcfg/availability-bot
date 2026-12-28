@@ -17,6 +17,10 @@ import {
 import { followUpText, openingText, panelText, ticketName, ticketTextLimit } from './tickets.mjs';
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
+import {
+  assignGames, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, offlineGrace, progressText, readVideoId, resultsHead,
+  retryDelay, statusText, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
+} from './scoreboards.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
   addDays, comingWeek, heading, mondayOf, nudgeDue, rotation, today, weekDays, weekText,
@@ -29,6 +33,12 @@ if (DISCORD_GUILD_ID && !/^\d{17,20}$/.test(DISCORD_GUILD_ID)) throw new Error('
 
 // Go-live posts need both the Twitch app's ID and secret; without them /setup says Twitch posts are not available.
 const twitch = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET ? twitchApi(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET) : null;
+// Scoreboard scans need Twitch, the GPU worker's address and secret, and the servers allowed to use the worker (it
+// is the bot owner's, so other servers that invite the bot do not get it). Without all of them /scoreboards is not there.
+const { SCOREBOARD_WORKER_URL, SCOREBOARD_WORKER_SECRET, SCOREBOARD_GUILDS = '' } = process.env;
+const scanner = twitch && SCOREBOARD_WORKER_URL && SCOREBOARD_WORKER_SECRET ? workerApi(SCOREBOARD_WORKER_URL, SCOREBOARD_WORKER_SECRET) : null;
+const scanGuilds = new Set(SCOREBOARD_GUILDS.split(',').map(each => each.trim()).filter(Boolean));
+const scansAllowed = guildId => Boolean(scanner) && scanGuilds.has(guildId);
 const hour = 3600000;
 const gameLength = 2 * hour; // how long the Discord event says a game lasts
 const unfollowAfter = 4 * hour; // after the start time, everyone is removed from the lineup post
@@ -168,6 +178,25 @@ const myGamesCommand = new SlashCommandBuilder()
   .setDescription('My games: each member sees the games they are in a lineup for')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('post').setDescription('Post the My games button in this channel. What it shows, only the member who presses it sees'));
+
+const scoreboardsCommand = new SlashCommandBuilder()
+  .setName('scoreboards')
+  .setDescription("Final scoreboard screenshots from the Twitch VODs of the team's games")
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+  .addSubcommand(sub => sub.setName('setup').setDescription('Whose streams are the games, and where results go (they also go in the lineup post)')
+    .addStringOption(option => option.setName('twitch').setDescription('The Twitch channel the games are streamed on').setRequired(true))
+    .addChannelOption(option => option.setName('channel').setDescription('The results channel').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText)))
+  .addSubcommand(sub => sub.setName('scan').setDescription('Scan a Twitch VOD now')
+    .addStringOption(option => option.setName('vod').setDescription('The VOD link, like twitch.tv/videos/123456789').setRequired(true))
+    .addChannelOption(option => option.setName('game').setDescription("The game's lineup post, to post the results there too")
+      .addChannelTypes(ChannelType.PublicThread)))
+  .addSubcommand(sub => sub.setName('status').setDescription('The latest scans and how they are going'))
+  .addSubcommand(sub => sub.setName('cancel').setDescription('Stop a scan')
+    .addIntegerOption(option => option.setName('scan').setDescription('The scan number, from /scoreboards status').setRequired(true).setMinValue(1)))
+  .addSubcommand(sub => sub.setName('retry').setDescription('Run a scan again')
+    .addIntegerOption(option => option.setName('scan').setDescription('The scan number, from /scoreboards status').setRequired(true).setMinValue(1)))
+  .addSubcommand(sub => sub.setName('off').setDescription('Stop watching for game streams here'));
 
 // /setup: for members with Manage Server. Each server sets the bot up for itself; nothing else works until it has.
 const setupCommand = new SlashCommandBuilder()
@@ -1441,11 +1470,13 @@ function checkLive() {
 }
 async function updateLive() {
   if (!twitch) return;
-  const ids = store.allStreamers();
+  const ids = [...new Set([...store.allStreamers(), ...scoreboardStreamers().map(({ streamer }) => streamer.userId)])];
   if (!ids.length) return;
   const streams = [];
   for (let at = 0; at < ids.length; at += 100) streams.push(...await twitch.streams(ids.slice(at, at + 100)));
   const now = Date.now();
+  await watchGameStreams(streams, now).catch(error => console.error('Scoreboard stream check failed:', error));
+  await runScans(now).catch(error => console.error('Scoreboard scans failed:', error));
   for (const { guildId, config } of store.configs()) {
     if (!config.twitch?.channel || !client.guilds.cache.has(guildId)) continue;
     await updateServerLive(guildId, config.twitch, streams, now).then(() => liveProblems.delete(guildId), error => {
@@ -1504,6 +1535,298 @@ async function updateServerLive(guildId, { channel: channelId, role: roleSetting
       liveFailures.add(failure); // tried again next minute
     }
   }
+}
+
+// Scoreboard scans. Each minute, with the go-live check: a stream of a server's scoreboard channel is matched to a
+// lineup game by its title; once it has been offline for 10 minutes and Twitch's VOD of it has stopped growing, the
+// GPU worker scans it, and the bot posts the final scoreboards in the game's lineup post and the results channel.
+// A scan's progress is one message, edited as it goes. Everything is in the store, so a restart picks up where it was.
+const scanShown = new Map(); // scan ID -> the progress text last shown, so an unchanged one is not edited again
+const scanFailing = new Set(); // scan IDs whose step keeps failing, logged once
+
+const scoreboardStreamers = () => store.configs()
+  .filter(({ guildId, config }) => config.scoreboards?.streamer && scansAllowed(guildId) && client.guilds.cache.has(guildId))
+  .map(({ guildId, config }) => ({ guildId, streamer: config.scoreboards.streamer }));
+
+const scanTitle = scan => scan.links[0]?.title ?? null;
+
+// A server's lineup games starting from `before` to `after` ms around at: [{ threadId, title, start }]. player: a
+// Twitch login; when a player has it in player info, only games with them in the lineup.
+async function lineupGames(guildId, at, { before = 6 * hour, after = 3 * hour, player = null } = {}) {
+  const linked = player ? store.players(guildId).filter(each => each.twitch?.toLowerCase() === player.toLowerCase()).map(each => each.userId) : [];
+  const games = [];
+  for (const threadId of store.lineupThreads()) {
+    const saved = store.lineup(threadId);
+    const start = gameStart(saved);
+    if (!(start >= at - before && start <= at + after)) continue;
+    if (linked.length && ![...saved.spots, ...saved.subs].some(id => linked.includes(id))) continue;
+    const thread = await client.channels.fetch(threadId).catch(() => null);
+    if (thread?.guildId === guildId) games.push({ threadId, title: thread.name, start });
+  }
+  return games;
+}
+
+async function watchGameStreams(streams, now) {
+  for (const { guildId, streamer } of scoreboardStreamers()) {
+    const stream = streams.find(each => each.user_id === streamer.userId);
+    // A stream of theirs that is not the one live now has ended, or is between a drop and a reconnect.
+    for (const scan of store.activeScans()) {
+      if (scan.guildId !== guildId || scan.userId !== streamer.userId || scan.state !== 'live' || scan.streamId === stream?.id) continue;
+      if (!scan.offlineSince) store.updateScan(scan.id, { offlineSince: now });
+      else if (now - scan.offlineSince >= offlineGrace) await streamEnded(scan, streamer);
+    }
+    if (!stream) continue;
+    let scan = store.scanByStream(stream.id);
+    if (!scan) {
+      scan = store.scan(store.addScan({ guildId, streamId: stream.id, userId: streamer.userId, startedAt: Date.parse(stream.started_at), state: 'live' }));
+    }
+    if (scan.state !== 'live') continue;
+    if (scan.offlineSince) store.updateScan(scan.id, { offlineSince: null });
+    const game = matchByTitle(stream.title, await lineupGames(guildId, now), now);
+    if (game && !scan.links.some(link => link.threadId === game.threadId)) {
+      store.updateScan(scan.id, { links: [...scan.links, { ...game, seenAt: now }], matchedBy: scan.matchedBy ?? 'title' });
+      console.log('Scoreboards: stream ' + stream.id + ' is for "' + game.title + '".');
+    }
+  }
+}
+
+// A stream is over: without a game from its title, the one game played while it was on, if there is just one.
+async function streamEnded(scan, streamer) {
+  let { links, matchedBy } = scan;
+  if (!links.length) {
+    const ended = scan.offlineSince;
+    const games = await lineupGames(scan.guildId, ended, { before: ended - scan.startedAt + hour, after: 0, player: streamer.login });
+    const game = matchByTime({ startedAt: scan.startedAt, endedAt: ended }, games);
+    if (game) {
+      links = [{ ...game, seenAt: scan.startedAt }];
+      matchedBy = 'time';
+    }
+  }
+  if (!links.length) {
+    store.updateScan(scan.id, { state: 'ignored' });
+    return;
+  }
+  store.updateScan(scan.id, { state: 'waiting', links, matchedBy, nextAt: 0 });
+  console.log('Scoreboards: stream ' + scan.streamId + ' ended; waiting for its VOD.');
+}
+
+async function runScans(now) {
+  if (!scanner) return;
+  for (const scan of store.activeScans()) {
+    if (scan.state === 'posting') { // the bot stopped while posting: what was posted stays, and nothing is posted twice
+      store.updateScan(scan.id, { state: 'failed', error: 'the bot restarted while posting the results' });
+      await showProgress(store.scan(scan.id)).catch(() => {});
+      continue;
+    }
+    if (scan.nextAt > now || !['waiting', 'queued', 'running'].includes(scan.state)) continue;
+    if (!scansAllowed(scan.guildId) || !client.guilds.cache.has(scan.guildId)) continue;
+    await scanStep(scan, now).then(() => scanFailing.delete(scan.id), async error => {
+      if (!scanFailing.has(scan.id)) console.error('Scoreboard scan #' + scan.id + ' (' + scan.state + ') failed:', error.message);
+      scanFailing.add(scan.id);
+      if (scan.state === 'waiting') return store.updateScan(scan.id, { nextAt: now + vodPoll }); // Twitch: just look again
+      const tries = scan.tries + 1;
+      if (tries >= maxTries) {
+        if (scan.jobId) await scanner.remove(scan.jobId).catch(() => {});
+        store.updateScan(scan.id, { state: 'failed', tries, error: error.message, jobId: null });
+      } else {
+        store.updateScan(scan.id, { tries, error: error.message, nextAt: now + retryDelay(tries) });
+      }
+      await showProgress(store.scan(scan.id)).catch(() => {});
+    });
+  }
+}
+
+async function scanStep(scan, now) {
+  if (scan.state === 'waiting') {
+    const video = (await twitch.archives(scan.userId)).find(each => each.stream_id === scan.streamId);
+    if (!video) {
+      if (now - scan.offlineSince < vodWait) return store.updateScan(scan.id, { nextAt: now + vodPoll });
+      store.updateScan(scan.id, { state: 'novod', error: 'Twitch has no VOD of the stream' });
+      return tellGames(scan, '⚠️ No scoreboards: Twitch never posted a VOD of the stream for this game. Is **Store past broadcasts** on? '
+        + 'A leader can scan a VOD by hand with `/scoreboards scan`.');
+    }
+    const seconds = durationSeconds(video.duration);
+    if (seconds !== scan.duration) return store.updateScan(scan.id, { duration: seconds, nextAt: now + vodPoll }); // still growing
+    const other = store.scanByVideo(video.id);
+    if (other) return store.updateScan(scan.id, { state: 'ignored', error: 'VOD already scanned as #' + other.id });
+    store.updateScan(scan.id, { videoId: video.id, state: 'queued', nextAt: 0 });
+    scan = store.scan(scan.id);
+  }
+  if (scan.state === 'queued') {
+    const jobId = await scanner.submit(scan.videoId, videoUrl(scan.videoId));
+    store.updateScan(scan.id, { jobId, state: 'running', nextAt: now + 60000 });
+    console.log('Scoreboards: scan #' + scan.id + ' sent to the worker (VOD ' + scan.videoId + ').');
+    return showProgress(store.scan(scan.id));
+  }
+  const job = await scanner.job(scan.jobId);
+  if (!job) return store.updateScan(scan.id, { state: 'queued', jobId: null, nextAt: 0 }); // the worker lost it: send again
+  if (job.state === 'failed') {
+    await scanner.remove(scan.jobId).catch(() => {});
+    store.updateScan(scan.id, { state: 'queued', jobId: null });
+    throw new Error(job.error || 'the scan failed');
+  }
+  if (job.state !== 'done') {
+    store.updateScan(scan.id, { nextAt: now + 60000 });
+    return showProgress(scan, job);
+  }
+  // From the first message on, a failure is not tried again: that would post the results a second time.
+  await checkResultsChannels(scan);
+  store.updateScan(scan.id, { state: 'posting' });
+  try {
+    await postResults(scan, job);
+  } catch (error) {
+    store.updateScan(scan.id, { state: 'failed', error: 'the results were only partly posted (' + error.message + ')' });
+    await showProgress(store.scan(scan.id)).catch(() => {});
+    throw error;
+  }
+  store.updateScan(scan.id, { state: 'done', error: null, jobId: null });
+  console.log('Scoreboards: scan #' + scan.id + ' done, ' + (job.games?.length ?? 0) + ' games.');
+  await showProgress(store.scan(scan.id));
+  await scanner.remove(scan.jobId).catch(error => console.error('Could not clear scoreboard job ' + scan.jobId + ':', error.message));
+}
+
+// The scan's one progress message: in its game's lineup post, or for a VOD given alone, the results channel.
+async function showProgress(scan, job = null) {
+  const content = progressText({ ...scan, title: scanTitle(scan) }, job);
+  if (scanShown.get(scan.id) === content) return;
+  const channelId = scan.channelId ?? scan.links[0]?.threadId ?? configOf(scan.guildId)?.scoreboards?.channel;
+  if (!channelId) return;
+  const channel = await client.channels.fetch(channelId);
+  if (scan.messageId && scan.channelId === channelId) {
+    try {
+      await channel.messages.edit(scan.messageId, { content });
+      scanShown.set(scan.id, content);
+      return;
+    } catch (error) {
+      if (!gone.has(error.code)) throw error; // deleted by hand: post a new one
+    }
+  }
+  const sent = await channel.send({ content, allowedMentions: { parse: [] } });
+  store.updateScan(scan.id, { channelId, messageId: sent.id });
+  scanShown.set(scan.id, content);
+}
+
+async function tellGames(scan, content) {
+  for (const { threadId } of scan.links) {
+    const thread = await client.channels.fetch(threadId).catch(() => null);
+    await thread?.send({ content, allowedMentions: { parse: [] } }).catch(error => console.error('Could not post in a lineup post:', error.message));
+  }
+}
+
+// Before posting anything: every place the results go must take messages with files, so a missing permission stops
+// the scan (to be tried again) before half the results are up.
+async function checkResultsChannels(scan) {
+  const resultsChannel = configOf(scan.guildId)?.scoreboards?.channel;
+  for (const channelId of new Set([...scan.links.map(link => link.threadId), resultsChannel].filter(Boolean))) {
+    const channel = await client.channels.fetch(channelId);
+    const me = await channel.guild.members.fetchMe();
+    const needs = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.AttachFiles,
+      channel.isThread() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages];
+    const missing = channel.permissionsFor(me)?.missing(needs) ?? ['ViewChannel'];
+    if (missing.length) throw new Error('the bot needs ' + missing.join(', ') + ' in <#' + channelId + '>');
+  }
+}
+
+// The results: a first message, then one message a game with its screenshot as the worker saved it, untouched.
+// In each game's lineup post and in the results channel.
+async function postResults(scan, job) {
+  const found = [...(job.games ?? [])].sort((a, b) => a.offset - b.offset);
+  const files = new Map();
+  for (const game of found) if (game.file) files.set(game.file, await scanner.file(scan.jobId, game.file));
+  const groups = scan.links.length
+    ? (found.length ? assignGames(found, scan.links, scan.startedAt ?? 0) : [{ link: scan.links[0], games: [] }])
+    : [{ link: null, games: found }];
+  const resultsChannel = configOf(scan.guildId)?.scoreboards?.channel;
+  for (const { link, games } of groups) {
+    for (const channelId of new Set([link?.threadId, resultsChannel].filter(Boolean))) {
+      const channel = await client.channels.fetch(channelId);
+      const limit = uploadLimit(channel.guild.premiumTier);
+      const head = resultsHead({ title: link?.title ?? null, videoId: scan.videoId, games, matchedBy: scan.matchedBy });
+      await channel.send({ content: head, allowedMentions: { parse: [] } });
+      for (const [index, game] of games.entries()) {
+        const file = game.file ? files.get(game.file) : null;
+        const fits = file && file.length <= limit;
+        const note = file && !fits ? '\n*(The screenshot is ' + (file.length / 1048576).toFixed(1) + ' MB, more than this server takes in one message.)*' : '';
+        await channel.send({
+          content: gameText(game, index + 1, scan.videoId) + note,
+          files: fits ? [new AttachmentBuilder(file, { name: 'game-' + (index + 1) + '-' + game.file })] : [],
+          allowedMentions: { parse: [] },
+        });
+      }
+    }
+  }
+}
+
+// /scoreboards, for leaders, on the servers the worker is for.
+async function scoreboards(interaction) {
+  const reply = content => (interaction.deferred ? interaction.editReply(content) : interaction.reply({ content, flags: MessageFlags.Ephemeral }));
+  const guildId = interaction.guildId;
+  if (!scansAllowed(guildId)) return reply('Scoreboard scans are not available on this server.');
+  const sub = interaction.options.getSubcommand();
+  const config = configOf(guildId);
+  const own = id => { const scan = store.scan(id); return scan?.guildId === guildId ? scan : null; };
+  if (sub === 'setup') {
+    const login = readLogin(interaction.options.getString('twitch', true));
+    if (!login) return reply('That is not a Twitch name: use the name from the channel link.');
+    const channel = interaction.options.getChannel('channel', true);
+    const me = await interaction.guild.members.fetchMe();
+    const missing = channel.permissionsFor(me)?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.AttachFiles]) ?? ['ViewChannel'];
+    if (missing.length) return reply('The bot needs ' + missing.join(', ') + ' in <#' + channel.id + '>.');
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const [user] = await twitch.users([login]);
+    if (!user) return reply('There is no Twitch channel called **' + login + '**.');
+    store.saveConfig(guildId, { ...config, scoreboards: { channel: channel.id, streamer: { userId: user.id, login: user.login, name: user.display_name } } });
+    return reply('Watching **' + user.display_name + "**'s streams. When a stream titled like the lineup post (`"
+      + config.team + ' vs Other Team`) ends and its VOD is up, the final scoreboards go in that lineup post and in <#' + channel.id + '>.\n'
+      + 'The bot needs Send Messages in Posts and Attach Files in the lineup forums too.');
+  }
+  if (sub === 'off') {
+    store.saveConfig(guildId, { ...config, scoreboards: null });
+    return reply('No longer watching for game streams. Scans already running finish.');
+  }
+  if (sub === 'status') {
+    const scans = store.recentScans(guildId).map(scan => ({ ...scan, title: scanTitle(scan) }));
+    return reply(statusText(scans, Date.now()));
+  }
+  if (sub === 'scan') {
+    const videoId = readVideoId(interaction.options.getString('vod', true));
+    if (!videoId) return reply('That is not a Twitch VOD link: it looks like `https://www.twitch.tv/videos/123456789`.');
+    const existing = store.scanByVideo(videoId);
+    if (existing) return reply('That VOD is scan #' + existing.id + ' already. Run it again with `/scoreboards retry ' + existing.id + '`.');
+    const thread = interaction.options.getChannel('game');
+    // Any post in a league's forum: the bot forgets a lineup 4 hours after the game, and the post is still the game's.
+    if (thread && !leagueOfForum(config, thread.parentId)) return reply('<#' + thread.id + '> is not a lineup post.');
+    if (!thread && !config.scoreboards?.channel) return reply('Pick a results channel first with `/scoreboards setup`, or give the game.');
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const [video] = await twitch.videos([videoId]);
+    if (!video) return reply('Twitch has no VOD ' + videoId + '. It may be deleted, or still processing.');
+    const links = thread ? [{ threadId: thread.id, title: thread.name, start: gameStart(store.lineup(thread.id)) || null, seenAt: 0 }] : [];
+    const id = store.addScan({ guildId, videoId, userId: video.user_id, startedAt: Date.parse(video.created_at), links,
+      matchedBy: thread ? 'leader' : null, state: 'queued', requestedBy: interaction.user.id });
+    console.log('Scoreboards: scan #' + id + ' of VOD ' + videoId + ' asked for by ' + interaction.user.id + '.');
+    checkLive().catch(() => {});
+    return reply('Scan #' + id + ' is queued. Its progress shows in <#' + (thread?.id ?? config.scoreboards.channel) + '>.');
+  }
+  const scan = own(interaction.options.getInteger('scan', true));
+  if (!scan) return reply('There is no scan with that number here. `/scoreboards status` lists them.');
+  if (sub === 'cancel') {
+    if (!['live', 'waiting', 'queued', 'running'].includes(scan.state)) return reply('Scan #' + scan.id + ' is not running.');
+    if (scan.jobId) await scanner.remove(scan.jobId).catch(error => console.error('Could not stop scoreboard job:', error.message));
+    store.updateScan(scan.id, { state: 'cancelled', jobId: null });
+    await showProgress(store.scan(scan.id)).catch(() => {});
+    return reply('Scan #' + scan.id + ' cancelled.');
+  }
+  // retry
+  if (['live', 'waiting', 'queued', 'running'].includes(scan.state)) return reply('Scan #' + scan.id + ' is still going.');
+  if (!scan.videoId && !scan.streamId) return reply('Scan #' + scan.id + ' has no VOD to scan.');
+  if (!scan.videoId && !scan.links.length) return reply('Scan #' + scan.id + "'s stream wasn't for a game. Scan its VOD with `/scoreboards scan` and give the game.");
+  store.updateScan(scan.id, scan.videoId
+    ? { state: 'queued', tries: 0, jobId: null, error: null, messageId: null, nextAt: 0 }
+    : { state: 'waiting', tries: 0, error: null, offlineSince: Date.now(), nextAt: 0 });
+  scanShown.delete(scan.id);
+  checkLive().catch(() => {});
+  return reply('Scan #' + scan.id + ' will run again.');
 }
 
 // Posts new Modern Warfare multiplayer patch notes from callofduty.com in each server's patch notes channel.
@@ -1877,7 +2200,7 @@ client.on(Events.InteractionCreate, interaction => {
     run = () => (canSetUp(interaction) ? setup(interaction)
       : interaction.reply({ content: 'Only members with Manage Server can use /setup.', flags: MessageFlags.Ephemeral }));
   } else if (interaction.isChatInputCommand()) {
-    const action = { availability: post, game, lineup, mygames: myGamesPost, playerinfo: playerInfo, tickets, twitch: twitchSetup }[interaction.commandName];
+    const action = { availability: post, game, lineup, mygames: myGamesPost, playerinfo: playerInfo, scoreboards, tickets, twitch: twitchSetup }[interaction.commandName];
     if (!action) return;
     label = '/' + interaction.commandName;
     run = async () => {
@@ -1902,7 +2225,7 @@ client.on(Events.InteractionCreate, interaction => {
 });
 
 const commands = [setupCommand, availabilityCommand, gameCommand, lineupCommand, myGamesCommand, playerInfoCommand, ticketsCommand, twitchCommand,
-  playerInfoUserCommand, playerInfoMessageCommand].map(command => ({ ...command.toJSON(), contexts: [InteractionContextType.Guild] }));
+  ...(scanner ? [scoreboardsCommand] : []), playerInfoUserCommand, playerInfoMessageCommand].map(command => ({ ...command.toJSON(), contexts: [InteractionContextType.Guild] }));
 
 client.on(Events.GuildCreate, guild => console.log('Added to ' + guild.name + ' (' + guild.id + '). It is set up with /setup there.'));
 
@@ -1924,6 +2247,7 @@ client.once(Events.ClientReady, async ready => {
     addHistoryButtons().catch(error => console.error('Adding History buttons failed:', error));
     const check = async () => {
       store.dropOldHistory(Date.now() - 30 * 24 * hour);
+      store.dropOldScans(Date.now() - 30 * 24 * hour);
       await sweep().catch(error => console.error('Follower check failed:', error));
       await rotate().catch(error => console.error('Availability rotation failed:', error));
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));

@@ -1,0 +1,11 @@
+# Map names as the lobby card shows them, one a line: the competitive map pool. A reading close to one of these (a
+# misread letter or two) becomes that name; a map not here is posted as read. Add new maps as they come out.
+Cachette
+Coal
+Lithium
+Lotus
+Ministry
+Munition
+Reactor U92
+Rooftops
+Silkworm

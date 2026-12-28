@@ -34,6 +34,15 @@ export function twitchApi(clientId, clientSecret, fetchImpl = fetch) {
     // [{ id, user_id, title, game_name, started_at, thumbnail_url }] for those of the user IDs that are live (at most 100).
     // first=100: Twitch answers 20 at a time otherwise, and anyone past 20 would look offline.
     streams: userIds => get('streams', 'user_id', userIds, 'first=100&'),
+    // [{ id, stream_id, user_id, user_login, title, created_at, duration, url }]: a channel's latest past broadcasts,
+    // newest first. The one for a live stream is there while it runs, and its duration grows.
+    archives: userId => get('videos', 'user_id', [userId], 'type=archive&first=10&'),
+    // The same, for VOD IDs. One that does not exist (or was deleted) is not in the answer; Twitch answers 404 when
+    // none of them exist, which is the same as an empty answer here.
+    videos: ids => get('videos', 'id', ids).catch(error => {
+      if (/ answered 404\./.test(error.message)) return [];
+      throw error;
+    }),
   };
 }
 

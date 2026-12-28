@@ -2,18 +2,20 @@
 // Roles are kept as IDs (/setup) or, from the old .env settings, as IDs or names; the bot looks both up (findRole).
 //
 // { team, timezone, leaders: [role], lineupRoles: [role], leagues: [{ name, forum, role, availability }],
-//   twitch: { channel, role } | null, patchNotes: { channel, role } | null, slots: [7 emojis] | null }
+//   twitch: { channel, role } | null, patchNotes: { channel, role } | null, slots: [7 emojis] | null,
+//   scoreboards: { channel, streamer: { userId, login, name } } | null }
 //
 // team: the name in game titles ('NØX vs 5*'). leaders: who may use the leader commands, besides Manage Server.
 // lineupRoles: roles that may be in any league's lineups besides the league's own (R6, the random 6th).
 // slots: the availability reactions (SLOT_EMOJIS), null for the default.
+// scoreboards: where scoreboard results go, and the Twitch channel whose streams are the team's games (/scoreboards setup).
 
 export const defaultTimezone = 'America/New_York';
 export const maxLeagues = 10;
 
 export function newConfig(serverName) {
   return { team: (serverName || 'Us').slice(0, 30), timezone: defaultTimezone, leaders: [], lineupRoles: [], leagues: [],
-    twitch: null, patchNotes: null, slots: null };
+    twitch: null, patchNotes: null, slots: null, scoreboards: null };
 }
 
 const list = text => (text ?? '').split(',').map(each => each.trim()).filter(Boolean);
@@ -85,5 +87,7 @@ export function describe(config) {
       + ', availability in ' + channel(league.availability)),
     '**Twitch go-live posts:** ' + (config.twitch ? channel(config.twitch.channel) + ', pinging ' + role(config.twitch.role) : '*off*'),
     '**Patch notes:** ' + (config.patchNotes ? channel(config.patchNotes.channel) + ', pinging ' + role(config.patchNotes.role) : '*off*'),
+    ...(config.scoreboards ? ['**Scoreboards:** from twitch.tv/' + config.scoreboards.streamer.login + ', results in '
+      + channel(config.scoreboards.channel) + ' and the game\'s lineup post'] : []),
   ].join('\n');
 }

@@ -154,6 +154,42 @@ export function openStore(file, { home = null } = {}) {
     guild_id TEXT PRIMARY KEY,
     config TEXT NOT NULL
   )`);
+  // Scoreboard scans (scoreboards.mjs): one per stream of the server's scoreboard channel, and one per VOD a leader
+  // asked for. A stream or a VOD is scanned once; /scoreboards retry runs the same scan again.
+  db.exec(`CREATE TABLE IF NOT EXISTS scoreboard_scan (
+    id INTEGER PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    stream_id TEXT UNIQUE,          -- the Twitch stream, null for a VOD a leader gave
+    video_id TEXT UNIQUE,           -- its VOD, once Twitch has it
+    user_id TEXT,                   -- the Twitch channel
+    started_at INTEGER,             -- when the stream began, in ms since 1970
+    offline_since INTEGER,          -- when it was first missing
+    duration INTEGER,               -- the VOD's length at the last look, in seconds: the same twice means it is finished
+    links TEXT NOT NULL DEFAULT '[]', -- JSON [{ threadId, title, start, seenAt }]: the lineup games it was for
+    matched_by TEXT,                -- 'title', 'time' or 'leader'
+    channel_id TEXT,                -- where its progress message is
+    message_id TEXT,
+    state TEXT NOT NULL,            -- live, waiting, queued, running, posting, done, failed, cancelled, novod, ignored
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL DEFAULT 0, -- when to do its next step
+    job_id TEXT,                    -- the worker's job
+    requested_by TEXT,              -- the leader who asked, for a VOD they gave
+    error TEXT,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL
+  )`);
+  const scanColumns = { guildId: 'guild_id', streamId: 'stream_id', videoId: 'video_id', userId: 'user_id', startedAt: 'started_at',
+    offlineSince: 'offline_since', duration: 'duration', links: 'links', matchedBy: 'matched_by', channelId: 'channel_id',
+    messageId: 'message_id', state: 'state', tries: 'tries', nextAt: 'next_at', jobId: 'job_id', requestedBy: 'requested_by',
+    error: 'error', created: 'created', updated: 'updated' };
+  const scanSelect = 'SELECT id, ' + Object.entries(scanColumns).map(([key, column]) => column + ' AS ' + key).join(', ') + ' FROM scoreboard_scan';
+  const readScan = row => (row ? { ...row, links: JSON.parse(row.links) } : null);
+  const getScan = db.prepare(scanSelect + ' WHERE id = ?');
+  const getScanByStream = db.prepare(scanSelect + ' WHERE stream_id = ?');
+  const getScanByVideo = db.prepare(scanSelect + ' WHERE video_id = ?');
+  const getActiveScans = db.prepare(scanSelect + " WHERE state NOT IN ('done', 'failed', 'cancelled', 'novod', 'ignored') ORDER BY id");
+  const getRecentScans = db.prepare(scanSelect + ' WHERE guild_id = ? ORDER BY id DESC LIMIT ?');
+  const dropOldScans = db.prepare("DELETE FROM scoreboard_scan WHERE state IN ('ignored', 'cancelled') AND updated < ?");
   const getConfig = db.prepare('SELECT config FROM guild_config WHERE guild_id = ?');
   const getConfigs = db.prepare('SELECT guild_id AS guildId, config FROM guild_config');
   const saveConfig = db.prepare('INSERT OR REPLACE INTO guild_config (guild_id, config) VALUES (?, ?)');
@@ -173,11 +209,26 @@ export function openStore(file, { home = null } = {}) {
   const addHistory = db.prepare('INSERT INTO lineup_history (thread_id, at, text) VALUES (?, ?, ?)');
   const getHistory = db.prepare('SELECT at, text FROM lineup_history WHERE thread_id = ? ORDER BY at, rowid');
   const dropOldHistory = db.prepare('DELETE FROM lineup_history WHERE at < ?');
+  const allLineups = db.prepare('SELECT thread_id AS threadId FROM lineup');
   const liveLineups = db.prepare('SELECT lineup.thread_id AS threadId FROM lineup JOIN unfollow ON unfollow.thread_id = lineup.thread_id');
   const add = db.prepare('INSERT OR REPLACE INTO unfollow (thread_id, due, tries) VALUES (?, ?, 0)');
   const due = db.prepare('SELECT thread_id AS threadId, tries FROM unfollow WHERE due <= ? ORDER BY due');
   const done = db.prepare('DELETE FROM unfollow WHERE thread_id = ?');
   const retry = db.prepare('UPDATE unfollow SET tries = tries + 1, due = ? WHERE thread_id = ?');
+  // Inserts a scan (id null) or changes one: only the given fields, each checked against scanColumns.
+  function updateScan(id, fields) {
+    const now = Date.now();
+    const values = { ...fields, updated: now, ...(id === null ? { created: now } : {}) };
+    const keys = Object.keys(values);
+    for (const key of keys) if (!scanColumns[key]) throw new Error('No scan field ' + key + '.');
+    const args = keys.map(key => (key === 'links' ? JSON.stringify(values[key]) : values[key] ?? null));
+    if (id === null) {
+      const sql = 'INSERT INTO scoreboard_scan (' + keys.map(key => scanColumns[key]).join(', ') + ') VALUES (' + keys.map(() => '?').join(', ') + ')';
+      return Number(db.prepare(sql).run(...args).lastInsertRowid);
+    }
+    db.prepare('UPDATE scoreboard_scan SET ' + keys.map(key => scanColumns[key] + ' = ?').join(', ') + ' WHERE id = ?').run(...args, id);
+    return id;
+  }
   return {
     add: (threadId, when) => { add.run(threadId, when); },
     due: now => due.all(now),
@@ -202,6 +253,8 @@ export function openStore(file, { home = null } = {}) {
     dropOldHistory: before => { dropOldHistory.run(before); },
     // The thread IDs of lineups whose game has not finished yet (their followers are still to be cleared)
     liveLineups: () => liveLineups.all().map(row => row.threadId),
+    // Every lineup post the bot has, past games too
+    lineupThreads: () => allLineups.all().map(row => row.threadId),
     // monday is a date string such as '2026-12-07'.
     saveWeek: (channelId, monday, messageIds) => { saveWeek.run(channelId, monday, JSON.stringify(messageIds)); },
     // [{ monday, messageIds }], oldest first
@@ -249,6 +302,20 @@ export function openStore(file, { home = null } = {}) {
     // [{ guildId, config }]: every server that has one
     configs: () => getConfigs.all().map(row => ({ guildId: row.guildId, config: JSON.parse(row.config) })),
     saveConfig: (guildId, config) => { saveConfig.run(guildId, JSON.stringify(config)); },
+    // Scans: { id, guildId, streamId, videoId, userId, startedAt, offlineSince, duration, links, matchedBy, channelId,
+    // messageId, state, tries, nextAt, jobId, requestedBy, error, created, updated }, or null.
+    scan: id => readScan(getScan.get(id)),
+    scanByStream: streamId => readScan(getScanByStream.get(streamId)),
+    scanByVideo: videoId => readScan(getScanByVideo.get(videoId)),
+    // The scans still to finish, oldest first
+    activeScans: () => getActiveScans.all().map(readScan),
+    // A server's latest scans, newest first
+    recentScans: (guildId, limit = 10) => getRecentScans.all(guildId, limit).map(readScan),
+    // Adds a scan ({ guildId, state, ... }) and returns its ID.
+    addScan: fields => updateScan(null, fields),
+    // Changes the given fields of a scan; updated is set to now.
+    updateScan: (id, fields) => { updateScan(id, fields); },
+    dropOldScans: before => { dropOldScans.run(before); },
     setting: key => getSetting.get(key)?.value ?? null,
     saveSetting: (key, value) => { saveSetting.run(key, value); },
     dropSetting: key => { dropSetting.run(key); },

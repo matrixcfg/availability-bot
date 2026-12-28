@@ -159,19 +159,22 @@ the worker is the owner's machine.
    lineup post's results have a **Claim bonus** button. A player picks the bonus and gives the game and the VOD time,
    and the claim is posted there with **Approve** and **Turn down** buttons for leaders.
 
-If the stream's title changes to a second opponent, each game goes to its own lineup post. A stream that drops and
+More than one teammate can be watched. When two of them stream the same game, the first VOD ready is scanned and the
+others wait as backups. If that scan fails or finds no scoreboards, a backup is scanned instead; once a game's results
+are posted, the backups stop. If the stream's title changes to a second opponent, each game goes to its own lineup post. A stream that drops and
 restarts makes two VODs, and each posts its own games. If Twitch never posts a VOD (**Store past broadcasts** is
 off), the bot says so in the lineup post after 3 hours. Each stream and each VOD is scanned once; a scan that keeps
 failing is tried 6 times over about 90 minutes.
 
 | Command (leaders) | Does |
 | --- | --- |
-| `/scoreboards setup channel:#results twitch:<channel> league:<name>` | Whose streams are the games (needed the first time), and the results channel. A forum gets one post per opposing team, named like the team; an existing post with that name is used. With `league:`, only that league's results go there |
+| `/scoreboards setup channel:#results twitch:<channel> league:<name>` | Adds a Twitch channel the games are streamed on (one is needed the first time; run it again to add more), and sets the results channel. A forum gets one post per opposing team, named like the team; an existing post with that name is used. With `league:`, only that league's results go there |
 | `/scoreboards scan vod:<link> [game:<lineup post>]` | Scans a VOD now, e.g. a game that wasn't streamed with the right title |
 | `/scoreboards status` | The latest scans and how they're going |
 | `/scoreboards cancel scan:<n>` | Stops a scan |
 | `/scoreboards retry scan:<n>` | Runs a scan again |
 | `/scoreboards bonuses league:<name> [preset:<CBL\|PXL\|None>] [bonus:<bonus> points:<n>]` | Shows a league's bonus points, or sets them: a preset replaces the list, and one bonus at a time changes it (0 turns it off) |
+| `/scoreboards unwatch twitch:<channel>` | Stops watching one Twitch channel |
 | `/scoreboards off` | Stops watching for game streams |
 
 The bot needs Send Messages and Attach Files in the results channel, and Send Messages in Posts and Attach Files in

@@ -139,3 +139,21 @@ test('workerApi sends the secret and reads answers', async () => {
   assert.deepEqual([...await api.file('j1', 'a.png')], [137, 80, 78, 71]);
   await assert.rejects(workerApi('http://x', 's', async () => { throw new Error('down'); }).job('j1'), /did not answer/);
 });
+
+test('several streamers: the first VOD ready is scanned, the others wait as backups', async () => {
+  const { backupPlan, streamersOf } = await import('./scoreboards.mjs');
+  assert.deepEqual(streamersOf({ streamer: { login: 'a' } }), [{ login: 'a' }]);
+  assert.deepEqual(streamersOf({ streamers: [{ login: 'a' }, { login: 'b' }] }).map(each => each.login), ['a', 'b']);
+  assert.deepEqual(streamersOf(null), []);
+  const mine = { id: 2, links: [{ threadId: 't1' }] };
+  assert.deepEqual(backupPlan(mine, []), { links: [{ threadId: 't1' }], wait: false });
+  assert.equal(backupPlan(mine, [{ id: 1, state: 'running', links: [{ threadId: 't1' }] }]).wait, true);
+  assert.equal(backupPlan(mine, [{ id: 1, state: 'running', links: [{ threadId: 'other' }] }]).wait, false);
+  // the first scan posted: nothing left to do; it found nothing or failed: the backup goes ahead
+  assert.deepEqual(backupPlan(mine, [{ id: 1, state: 'done', links: [{ threadId: 't1', posted: true }] }]), { links: [], wait: false });
+  assert.deepEqual(backupPlan(mine, [{ id: 1, state: 'done', links: [{ threadId: 't1' }] }]).links, [{ threadId: 't1' }]);
+  assert.equal(backupPlan(mine, [{ id: 1, state: 'failed', links: [{ threadId: 't1' }] }]).wait, false);
+  // a stream for two games keeps the one not posted yet
+  const two = { id: 3, links: [{ threadId: 't1' }, { threadId: 't2' }] };
+  assert.deepEqual(backupPlan(two, [{ id: 1, state: 'done', links: [{ threadId: 't1', posted: true }] }]).links, [{ threadId: 't2' }]);
+});

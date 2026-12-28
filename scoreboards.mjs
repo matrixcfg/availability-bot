@@ -72,6 +72,23 @@ export function assignGames(found, links, startedAt) {
   return groups.filter(group => group.games.length);
 }
 
+// The Twitch channels a server's games are streamed on: [{ userId, login, name }]. Older setups kept one, as streamer.
+export const streamersOf = scoreboards => scoreboards?.streamers ?? (scoreboards?.streamer ? [scoreboards.streamer] : []);
+
+// One result per game when more than one teammate streams it: the first VOD ready is scanned, and the others wait as
+// backups. scan: one whose VOD is ready; others: the server's other scans. Returns { links, wait }: its games that no
+// scan has posted results for yet (none left: it has nothing to do), and whether another scan of one of them is under
+// way, so this one waits. A scan that fails or finds no scoreboards marks nothing posted, so a backup then goes ahead.
+export function backupPlan(scan, others) {
+  const shares = other => other.id !== scan.id && other.links.some(link => scan.links.some(mine => mine.threadId === link.threadId));
+  const posted = new Set(others.filter(other => other.id !== scan.id && other.state === 'done')
+    .flatMap(other => other.links.filter(link => link.posted).map(link => link.threadId)));
+  const links = scan.links.filter(link => !posted.has(link.threadId));
+  const wait = links.length > 0 && others.some(other => shares(other) && ['queued', 'running', 'posting'].includes(other.state)
+    && other.links.some(link => links.some(mine => mine.threadId === link.threadId)));
+  return { links, wait };
+}
+
 // 4271 seconds as '01:11:11', and as Twitch's ?t= value '1h11m11s'.
 export function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -134,7 +151,7 @@ export function progressText(scan, job = null) {
 export const retryDelay = tries => Math.min(30, 2 ** tries) * minute;
 
 // /scoreboards status: one line a scan, newest first.
-const stateWord = { live: 'stream live', waiting: 'waiting for the VOD', queued: 'queued', running: 'scanning', posting: 'posting',
+const stateWord = { live: 'stream live', waiting: 'waiting for the VOD', standby: "backup (another stream's VOD is being scanned)", queued: 'queued', running: 'scanning', posting: 'posting',
   done: 'done', failed: 'failed', cancelled: 'cancelled', novod: 'no VOD', ignored: 'no game' };
 export function statusText(scans, now) {
   if (!scans.length) return 'No scoreboard scans yet.';

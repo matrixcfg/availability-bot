@@ -169,7 +169,7 @@ export function openStore(file, { home = null } = {}) {
     matched_by TEXT,                -- 'title', 'time' or 'leader'
     channel_id TEXT,                -- where its progress message is
     message_id TEXT,
-    state TEXT NOT NULL,            -- live, waiting, queued, running, posting, done, failed, cancelled, novod, ignored
+    state TEXT NOT NULL,            -- live, waiting, standby, queued, running, posting, done, failed, cancelled, novod, ignored
     tries INTEGER NOT NULL DEFAULT 0,
     next_at INTEGER NOT NULL DEFAULT 0, -- when to do its next step
     job_id TEXT,                    -- the worker's job

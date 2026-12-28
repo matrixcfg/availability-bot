@@ -18,7 +18,7 @@ import { followUpText, openingText, panelText, ticketName, ticketTextLimit } fro
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
-  assignGames, clock, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
+  assignGames, backupPlan, clock, durationSeconds, streamersOf, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
   retryDelay, statusText, threadOpponent, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
 } from './scoreboards.mjs';
 import { bonusKinds, bonusLine, bonusPresets, claimable, findBonuses, total, whoIs } from './bonuses.mjs';
@@ -207,6 +207,8 @@ const scoreboardsCommand = new SlashCommandBuilder()
     .addStringOption(option => option.setName('bonus').setDescription('One bonus to change')
       .addChoices(...Object.entries(bonusKinds).map(([value, kind]) => ({ name: kind.name, value }))))
     .addIntegerOption(option => option.setName('points').setDescription("That bonus's points (0 turns it off)").setMinValue(0).setMaxValue(100)))
+  .addSubcommand(sub => sub.setName('unwatch').setDescription("Stop watching one Twitch channel for games")
+    .addStringOption(option => option.setName('twitch').setDescription('The Twitch channel').setRequired(true)))
   .addSubcommand(sub => sub.setName('off').setDescription('Stop watching for game streams here'));
 
 // /setup: for members with Manage Server. Each server sets the bot up for itself; nothing else works until it has.
@@ -1556,8 +1558,8 @@ const scanShown = new Map(); // scan ID -> the progress text last shown, so an u
 const scanFailing = new Set(); // scan IDs whose step keeps failing, logged once
 
 const scoreboardStreamers = () => store.configs()
-  .filter(({ guildId, config }) => config.scoreboards?.streamer && scansAllowed(guildId) && client.guilds.cache.has(guildId))
-  .map(({ guildId, config }) => ({ guildId, streamer: config.scoreboards.streamer }));
+  .filter(({ guildId }) => scansAllowed(guildId) && client.guilds.cache.has(guildId))
+  .flatMap(({ guildId, config }) => streamersOf(config.scoreboards).map(streamer => ({ guildId, streamer })));
 
 const scanTitle = scan => scan.links[0]?.title ?? null;
 
@@ -1629,7 +1631,7 @@ async function runScans(now) {
       await showProgress(store.scan(scan.id)).catch(() => {});
       continue;
     }
-    if (scan.nextAt > now || !['waiting', 'queued', 'running'].includes(scan.state)) continue;
+    if (scan.nextAt > now || !['waiting', 'standby', 'queued', 'running'].includes(scan.state)) continue;
     if (!scansAllowed(scan.guildId) || !client.guilds.cache.has(scan.guildId)) continue;
     await scanStep(scan, now).then(() => scanFailing.delete(scan.id), async error => {
       if (!scanFailing.has(scan.id)) console.error('Scoreboard scan #' + scan.id + ' (' + scan.state + ') failed:', error.message);
@@ -1647,7 +1649,31 @@ async function runScans(now) {
   }
 }
 
+// A scan whose VOD is ready, before it is sent: drops games another stream's VOD has posted already, and waits as a
+// backup while another scan of the same game is under way. Returns false when it isn't to be sent now.
+function goAhead(scan, now) {
+  const others = store.activeScans().concat(store.recentScans(scan.guildId, 50)).filter(other => other.guildId === scan.guildId);
+  const { links, wait } = backupPlan(scan, others);
+  if (!links.length) {
+    store.updateScan(scan.id, { state: 'ignored', error: "another stream's VOD already has this game's results" });
+    console.log('Scoreboards: scan #' + scan.id + ' not needed: its game was posted from another VOD.');
+    return false;
+  }
+  if (links.length !== scan.links.length) store.updateScan(scan.id, { links });
+  if (wait) {
+    if (scan.state !== 'standby') console.log('Scoreboards: scan #' + scan.id + ' waits as a backup: another VOD of its game is being scanned.');
+    store.updateScan(scan.id, { state: 'standby', nextAt: now + vodPoll });
+    return false;
+  }
+  return true;
+}
+
 async function scanStep(scan, now) {
+  if (scan.state === 'standby') {
+    if (!goAhead(scan, now)) return;
+    store.updateScan(scan.id, { state: 'queued', nextAt: 0 });
+    scan = store.scan(scan.id);
+  }
   if (scan.state === 'waiting') {
     const video = (await twitch.archives(scan.userId)).find(each => each.stream_id === scan.streamId);
     if (!video) {
@@ -1660,7 +1686,9 @@ async function scanStep(scan, now) {
     if (seconds !== scan.duration) return store.updateScan(scan.id, { duration: seconds, nextAt: now + vodPoll }); // still growing
     const other = store.scanByVideo(video.id);
     if (other) return store.updateScan(scan.id, { state: 'ignored', error: 'VOD already scanned as #' + other.id });
-    store.updateScan(scan.id, { videoId: video.id, state: 'queued', nextAt: 0 });
+    store.updateScan(scan.id, { videoId: video.id });
+    if (!goAhead(store.scan(scan.id), now)) return;
+    store.updateScan(scan.id, { state: 'queued', nextAt: 0 });
     scan = store.scan(scan.id);
   }
   if (scan.state === 'queued') {
@@ -1690,7 +1718,10 @@ async function scanStep(scan, now) {
     await showProgress(store.scan(scan.id)).catch(() => {});
     throw error;
   }
-  store.updateScan(scan.id, { state: 'done', error: null, jobId: null });
+  // The games that got results, so a backup VOD of them isn't scanned too. No scoreboards found: a backup goes ahead.
+  const postedTo = new Set((job.games?.length ? assignGames(job.games, scan.links, scan.startedAt ?? 0) : []).map(group => group.link.threadId));
+  store.updateScan(scan.id, { state: 'done', error: null, jobId: null,
+    links: scan.links.map(link => (postedTo.has(link.threadId) ? { ...link, posted: true } : link)) });
   console.log('Scoreboards: scan #' + scan.id + ' done, ' + (job.games?.length ?? 0) + ' games.');
   await showProgress(store.scan(scan.id));
   await scanner.remove(scan.jobId).catch(error => console.error('Could not clear scoreboard job ' + scan.jobId + ':', error.message));
@@ -1916,26 +1947,30 @@ async function scoreboards(interaction) {
     if (leagueName && !league) return reply('There is no league called **' + leagueName + '**. `/setup show` lists them.');
     const login = typed ? readLogin(typed) : null;
     if (typed && !login) return reply('That is not a Twitch name: use the name from the channel link.');
-    if (!login && !config.scoreboards?.streamer) return reply('Give the Twitch channel the games are streamed on, with `twitch:`.');
+    if (!login && !streamersOf(config.scoreboards).length) return reply('Give the Twitch channel the games are streamed on, with `twitch:`.');
     const me = await interaction.guild.members.fetchMe();
     const needs = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles,
       ...(channel.type === ChannelType.GuildForum ? [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ReadMessageHistory] : [])];
     const missing = channel.permissionsFor(me)?.missing(needs) ?? ['ViewChannel'];
     if (missing.length) return reply('The bot needs ' + missing.join(', ') + ' in <#' + channel.id + '>.');
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    let streamer = config.scoreboards?.streamer;
+    let streamers = streamersOf(config.scoreboards);
     if (login) {
       const [user] = await twitch.users([login]);
       if (!user) return reply('There is no Twitch channel called **' + login + '**.');
-      streamer = { userId: user.id, login: user.login, name: user.display_name };
+      if (!streamers.some(each => each.userId === user.id)) {
+        if (streamers.length >= 10) return reply('That is 10 Twitch channels already. Remove one with `/scoreboards unwatch`.');
+        streamers = [...streamers, { userId: user.id, login: user.login, name: user.display_name }];
+      }
     }
-    const before = config.scoreboards ?? { channel: null, leagues: {} };
+    const { streamer: _old, ...before } = config.scoreboards ?? { channel: null, leagues: {} };
     const scoreboardsConfig = league
-      ? { ...before, streamer, leagues: { ...before.leagues, [league.name]: channel.id } }
-      : { ...before, streamer, channel: channel.id };
+      ? { ...before, streamers, leagues: { ...before.leagues, [league.name]: channel.id } }
+      : { ...before, streamers, channel: channel.id };
     store.saveConfig(guildId, { ...config, scoreboards: scoreboardsConfig });
     const where = channel.type === ChannelType.GuildForum ? '<#' + channel.id + '> (in the opposing team\'s post)' : '<#' + channel.id + '>';
-    return reply('Watching **' + streamer.name + "**'s streams. When a stream titled like the lineup post (`"
+    return reply('Watching ' + streamers.map(each => '**' + each.name + '**').join(', ') + "'s streams"
+      + (streamers.length > 1 ? ' (when more than one streams a game, the first VOD ready is scanned; the others are backups)' : '') + '. When a stream titled like the lineup post (`'
       + config.team + ' vs Other Team`) ends and its VOD is up, the final scoreboards go in that lineup post and in '
       + where + (league ? ' for ' + league.name + ' games' : '') + '.\n'
       + 'The bot needs Send Messages in Posts and Attach Files in the lineup forums too.\n\n' + describe(configOf(guildId)).split('\n').filter(line => line.startsWith('**Scoreboards')).join('\n'));
@@ -1959,6 +1994,16 @@ async function scoreboards(interaction) {
     return reply('**' + league.name + ' bonuses**' + (entries.length ? '' : ': none, so no bonuses are posted.') + '\n'
       + entries.map(([name, kind]) => '• ' + kind.name + ' +' + list[name] + ' — ' + kind.about + (kind.auto ? ' *(found by the bot)*' : ' *(claimed)*')).join('\n')
       + '\nChange one with `bonus:` and `points:`; 0 turns it off.');
+  }
+  if (sub === 'unwatch') {
+    const login = readLogin(interaction.options.getString('twitch', true));
+    const streamers = streamersOf(config.scoreboards);
+    const gone = streamers.find(each => each.login === login);
+    if (!gone) return reply('**' + (login ?? interaction.options.getString('twitch')) + '** is not watched. Watched: '
+      + (streamers.map(each => each.login).join(', ') || 'nobody') + '.');
+    const { streamer: _old, ...rest } = config.scoreboards;
+    store.saveConfig(guildId, { ...config, scoreboards: { ...rest, streamers: streamers.filter(each => each !== gone) } });
+    return reply('No longer watching **' + gone.name + '**. Scans of their streams already under way finish.');
   }
   if (sub === 'off') {
     store.saveConfig(guildId, { ...config, scoreboards: null });

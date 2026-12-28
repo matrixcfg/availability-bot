@@ -4,7 +4,7 @@
 // { team, timezone, leaders: [role], lineupRoles: [role], leagues: [{ name, forum, role, availability }],
 //   twitch: { channel, role } | null, patchNotes: { channel, role } | null, slots: [7 emojis] | null,
 //   scoreboards: { channel, leagues: { [league name]: channel }, bonuses: { [league name]: { [bonus]: points } },
-//     streamer: { userId, login, name } } | null }
+//     streamers: [{ userId, login, name }] } | null  (older setups have one, as streamer) }
 //
 // team: the name in game titles ('NØX vs 5*'). leaders: who may use the leader commands, besides Manage Server.
 // lineupRoles: roles that may be in any league's lineups besides the league's own (R6, the random 6th).
@@ -88,7 +88,8 @@ export function describe(config) {
       + ', availability in ' + channel(league.availability)),
     '**Twitch go-live posts:** ' + (config.twitch ? channel(config.twitch.channel) + ', pinging ' + role(config.twitch.role) : '*off*'),
     '**Patch notes:** ' + (config.patchNotes ? channel(config.patchNotes.channel) + ', pinging ' + role(config.patchNotes.role) : '*off*'),
-    ...(config.scoreboards ? ['**Scoreboards:** from twitch.tv/' + config.scoreboards.streamer.login + ', results in the game\'s lineup post and '
+    ...(config.scoreboards ? ['**Scoreboards:** from ' + (config.scoreboards.streamers ?? [config.scoreboards.streamer]).filter(Boolean)
+      .map(each => 'twitch.tv/' + each.login).join(', ') + ', results in the game\'s lineup post and '
       + [...Object.entries(config.scoreboards.leagues ?? {}).map(([name, id]) => channel(id) + ' for ' + name),
         ...(config.scoreboards.channel ? [channel(config.scoreboards.channel) + (Object.keys(config.scoreboards.leagues ?? {}).length ? ' for the rest' : '')] : [])]
         .join(', ')] : []),

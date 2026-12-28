@@ -9,6 +9,9 @@ Pass 2 decodes every frame around each game at full resolution, keeps the ones w
 and still (the digits glitch while they animate in), and picks the sharpest. That frame is written as a lossless PNG
 exactly as decoded: nothing is drawn on it, scaled or touched up. The scores are read from it with OCR.
 
+The player table under the score is read too: each player's name with OCR, and their kills, plants and defuses by
+matching each digit's shape against digits cut from real scoreboards (templates/table_digits.npz).
+
 The map is not on the final scoreboard. It is read from the private match lobby's map card, the last one shown between
 the previous game's scoreboard and this one.
 
@@ -264,6 +267,98 @@ def known_map(name):
     return best if same(best) >= 0.75 else name.title()
 
 
+# The player table: rows from the top, in the 1280x720 frame, and each side's columns as (x0, x1).
+TABLE_TOP, TABLE_ROW = 421, 26.65
+TABLE_ROWS = 6  # 6v6 at most; only 4v4 and 5v5 tables have been seen
+TABLE_COLUMNS = {
+    'us': {'name': (170, 325), 'kills': (403, 475), 'plants': (478, 550), 'defuses': (553, 625)},
+    'them': {'name': (757, 912), 'kills': (990, 1062), 'plants': (1065, 1137), 'defuses': (1140, 1212)},
+}
+TABLE_SURE = 0.1  # how far ahead of the next digit a table digit's best match must be to count as read
+GLYPH_W, GLYPH_H = 14, 22
+_table = np.load(TEMPLATES / 'table_digits.npz')
+TABLE_DIGITS = list(zip(_table['digits'].tolist(), _table['shapes'].astype(np.float32)))
+
+
+def _table_cell(frame, x0, x1, row):
+    """A table cell, grey, at 2 pixels per 1280-frame unit, the brighter of each pixel's colours (the player's own
+    row is yellow)."""
+    scale = frame.shape[1] / W
+    y0, y1 = int((TABLE_TOP + row * TABLE_ROW + 3) * scale), int((TABLE_TOP + (row + 1) * TABLE_ROW - 3) * scale)
+    cell = frame[y0:y1, int(x0 * scale):int(x1 * scale)].max(axis=2)
+    return cv2.resize(cell, None, fx=2 / scale, fy=2 / scale, interpolation=cv2.INTER_CUBIC)
+
+
+def table_glyphs(frame, x0, x1, row):
+    """The digits in a table cell, left to right, each as a GLYPH_W x GLYPH_H shape; [] for an empty cell."""
+    cell = _table_cell(frame, x0, x1, row)
+    if int(cell.max()) - int(np.median(cell)) < 60:
+        return []
+    _, binary = cv2.threshold(cell, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    columns = np.where(binary.max(axis=0) > 0)[0]
+    if not len(columns):
+        return []
+    runs, start, previous = [], columns[0], columns[0]
+    for column in columns[1:]:
+        if column > previous + 1:
+            runs.append((start, previous))
+            start = column
+        previous = column
+    runs.append((start, previous))
+    glyphs = []
+    for a, z in runs:
+        piece = binary[:, a:z + 1]
+        rows = np.where(piece.max(axis=1) > 0)[0]
+        if len(rows) < 0.2 * binary.shape[0] or z - a < 1:
+            continue
+        glyphs.append(cv2.resize(piece[rows[0]:rows[-1] + 1], (GLYPH_W, GLYPH_H), interpolation=cv2.INTER_AREA).astype(np.float32))
+    return glyphs
+
+
+def read_number(frame, x0, x1, row):
+    """A table cell's number as (number, sure), or (None, False) when the cell is empty."""
+    glyphs = table_glyphs(frame, x0, x1, row)
+    if not glyphs:
+        return None, False
+    digits, sure = '', True
+    for glyph in glyphs:
+        scores = {}
+        for digit, template in TABLE_DIGITS:
+            score = float(cv2.matchTemplate(glyph, template, cv2.TM_CCOEFF_NORMED)[0, 0])
+            scores[digit] = max(scores.get(digit, -1.0), score)
+        (best, score), (_, second) = sorted(scores.items(), key=lambda item: -item[1])[:2]
+        digits += str(best)
+        sure = sure and score - second >= TABLE_SURE
+    return int(digits), sure
+
+
+def read_name(frame, x0, x1, row):
+    """A player's name as OCR reads it (styled letters come out as their nearest plain ones), or ''."""
+    cell = _table_cell(frame, x0, x1, row)
+    level = max(110, int(np.percentile(cell, 99)) - 60)
+    binary = cv2.copyMakeBorder(np.where(cell >= level, 0, 255).astype(np.uint8), 10, 10, 10, 10, cv2.BORDER_CONSTANT, value=255)
+    return re.sub(r'\s+', ' ', _ocr(binary, '--psm 7')).strip()
+
+
+def read_table(frame):
+    """{'us': [...], 'them': [...]}: each side's players top to bottom as {name, kills, plants, defuses, sure}. A row
+    with no kills number is no player (an empty cell is never taken as 0)."""
+    table = {}
+    for side, columns in TABLE_COLUMNS.items():
+        players = []
+        for row in range(TABLE_ROWS):
+            kills, kills_sure = read_number(frame, *columns['kills'], row)
+            if kills is None:
+                break
+            plants, plants_sure = read_number(frame, *columns['plants'], row)
+            defuses, defuses_sure = read_number(frame, *columns['defuses'], row)
+            players.append({'name': read_name(frame, *columns['name'], row), 'kills': kills, 'plants': plants,
+                            'defuses': defuses, 'sure': kills_sure and plants_sure and defuses_sure
+                            and plants is not None and defuses is not None})
+        table[side] = players
+    return table
+
+
 def _clearness(gray):
     """How sharp the numbers and table are: the variance of the Laplacian."""
     parts = [_area(gray, area, gray.shape[1] / W) for area in (DIGIT_LEFT, DIGIT_RIGHT, TABLE)]
@@ -321,7 +416,7 @@ def best_frame(video, first, last, result, duration):
 
 
 def scan(video, folder, progress):
-    """[{offset, result, us, them, map, review, why, file}] for each completed game, oldest first. Each PNG is saved in
+    """[{offset, result, us, them, map, review, why, file, players}] for each completed game, oldest first. Each PNG is saved in
     folder under its file name."""
     video = Path(video)
     width, height, duration = _probe(video)
@@ -354,9 +449,10 @@ def scan(video, folder, progress):
         name = map_before(maps, first, games[number - 2][1] if number > 1 else 0)
         if not name:
             why.append('map not found in the lobby')
+        players = read_table(frame)
         file = 'game-%d.png' % number
         if not cv2.imwrite(str(Path(folder) / file), frame, [cv2.IMWRITE_PNG_COMPRESSION, 6]):
             raise RuntimeError('could not save ' + file)
         found.append({'offset': round(at, 2), 'result': result, 'us': us, 'them': them, 'map': name,
-                      'review': bool(why), 'why': '; '.join(why) or None, 'file': file})
+                      'review': bool(why), 'why': '; '.join(why) or None, 'file': file, 'players': players})
     return found

@@ -18,9 +18,10 @@ import { followUpText, openingText, panelText, ticketName, ticketTextLimit } fro
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
-  assignGames, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
+  assignGames, clock, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
   retryDelay, statusText, threadOpponent, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
 } from './scoreboards.mjs';
+import { bonusKinds, bonusLine, bonusPresets, claimable, findBonuses, total, whoIs } from './bonuses.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
   addDays, comingWeek, heading, mondayOf, nudgeDue, rotation, today, weekDays, weekText,
@@ -199,6 +200,13 @@ const scoreboardsCommand = new SlashCommandBuilder()
     .addIntegerOption(option => option.setName('scan').setDescription('The scan number, from /scoreboards status').setRequired(true).setMinValue(1)))
   .addSubcommand(sub => sub.setName('retry').setDescription('Run a scan again')
     .addIntegerOption(option => option.setName('scan').setDescription('The scan number, from /scoreboards status').setRequired(true).setMinValue(1)))
+  .addSubcommand(sub => sub.setName('bonuses').setDescription("A league's bonus points, posted with its results")
+    .addStringOption(option => option.setName('league').setDescription('The league').setRequired(true).setMaxLength(20))
+    .addStringOption(option => option.setName('preset').setDescription('Start from these points (replaces the list)')
+      .addChoices(...Object.keys(bonusPresets).map(name => ({ name, value: name })), { name: 'None', value: 'none' }))
+    .addStringOption(option => option.setName('bonus').setDescription('One bonus to change')
+      .addChoices(...Object.entries(bonusKinds).map(([value, kind]) => ({ name: kind.name, value }))))
+    .addIntegerOption(option => option.setName('points').setDescription("That bonus's points (0 turns it off)").setMinValue(0).setMaxValue(100)))
   .addSubcommand(sub => sub.setName('off').setDescription('Stop watching for game streams here'));
 
 // /setup: for members with Manage Server. Each server sets the bot up for itself; nothing else works until it has.
@@ -1784,27 +1792,112 @@ async function postResults(scan, job) {
   const groups = scan.links.length
     ? (found.length ? assignGames(found, scan.links, scan.startedAt ?? 0) : [{ link: scan.links[0], games: [] }])
     : [{ link: null, games: found }];
+  const players = store.players(scan.guildId);
   for (const { link, games } of groups) {
+    const points = link ? await leaguePoints(scan.guildId, link.threadId) : null;
+    const found = points ? findBonuses(games, points) : { maps: games.map(() => []), series: [] };
+    const all = [...found.series, ...found.maps.flat()];
+    const line = bonus => bonusLine(bonus, bonus.player && whoIs(bonus.player, players) ? '<@' + whoIs(bonus.player, players) + '>' : null);
+    const claims = points ? claimable(points) : [];
     const places = [];
     if (link) places.push(await client.channels.fetch(link.threadId));
     const results = await resultsPlace(scan.guildId, link);
     if (results && !places.some(place => place.id === results.id)) places.push(results);
     for (const channel of places) {
       const limit = uploadLimit(channel.guild.premiumTier);
-      const head = resultsHead({ title: link?.title ?? null, videoId: scan.videoId, games, matchedBy: scan.matchedBy });
-      await channel.send({ content: head, allowedMentions: { parse: [] } });
+      let head = resultsHead({ title: link?.title ?? null, videoId: scan.videoId, games, matchedBy: scan.matchedBy });
+      if (points) {
+        head += '\n**Bonuses:** ' + (all.length ? '+' + total(all) + ' pts' : 'none found on the scoreboards')
+          + (found.series.length ? '\n' + found.series.map(line).join('\n') : '')
+          + (claims.length ? '\n*Got one the scoreboard can\'t show (' + claims.map(each => each.name).join(', ') + ')? Claim it below.*' : '');
+      }
+      // The Claim bonus button only in the lineup post, so claims and their approvals are in one place.
+      const claimRow = claims.length && link && channel.id === link.threadId
+        ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('bonus:claim:' + scan.id).setLabel('Claim bonus')
+          .setEmoji('🎖️').setStyle(ButtonStyle.Secondary))] : [];
+      await channel.send({ content: head.slice(0, 2000), components: claimRow, allowedMentions: { parse: [] } });
       for (const [index, game] of games.entries()) {
         const file = game.file ? files.get(game.file) : null;
         const fits = file && file.length <= limit;
         const note = file && !fits ? '\n*(The screenshot is ' + (file.length / 1048576).toFixed(1) + ' MB, more than this server takes in one message.)*' : '';
         await channel.send({
-          content: gameText(game, index + 1, scan.videoId) + note,
-          files: fits ? [new AttachmentBuilder(file, { name: 'game-' + (index + 1) + '-' + game.file })] : [],
+          content: (gameText(game, index + 1, scan.videoId) + note
+            + (found.maps[index].length ? '\n' + found.maps[index].map(line).join('\n') : '')).slice(0, 2000),
+          files: fits ? [new AttachmentBuilder(file, { name: 'game-' + (index + 1) + '.png' })] : [],
           allowedMentions: { parse: [] },
         });
       }
     }
   }
+}
+
+// A game's league bonus points, from its lineup post's forum: { [bonus]: points }, or null.
+async function leaguePoints(guildId, threadId) {
+  const config = configOf(guildId);
+  const thread = await client.channels.fetch(threadId).catch(() => null);
+  const league = thread ? leagueOfForum(config, thread.parentId) : null;
+  return league ? config.scoreboards?.bonuses?.[league.name] ?? null : null;
+}
+
+// The Claim bonus button on a results post: which bonus, then a form for the game and the moment.
+async function bonusClaim(interaction, scanId) {
+  const scan = store.scan(scanId);
+  const points = scan?.guildId === interaction.guildId ? await leaguePoints(scan.guildId, interaction.channelId) : null;
+  const claims = points ? claimable(points) : [];
+  if (!claims.length) return interaction.reply({ content: 'There are no bonuses to claim for this game.', flags: MessageFlags.Ephemeral });
+  const menu = new StringSelectMenuBuilder().setCustomId('bonus:pick:' + scanId).setPlaceholder('Which bonus?')
+    .addOptions(claims.map(each => ({ label: each.name + ' (+' + each.points + ')', value: each.key, description: bonusKinds[each.key].about.slice(0, 100) })));
+  return interaction.reply({ content: 'Pick the bonus, then say which game and when, so a leader can check it in the VOD.',
+    components: [new ActionRowBuilder().addComponents(menu)], flags: MessageFlags.Ephemeral });
+}
+
+function bonusForm(scanId, key) {
+  const input = (id, style, placeholder, required, length) => new TextInputBuilder().setCustomId(id).setStyle(style)
+    .setRequired(required).setMaxLength(length).setPlaceholder(placeholder);
+  return new ModalBuilder().setCustomId('bonus:form:' + scanId + ':' + key).setTitle(('Claim: ' + bonusKinds[key].name).slice(0, 45))
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Game number').setTextInputComponent(input('game', TextInputStyle.Short, 'e.g. 2', true, 2)),
+      new LabelBuilder().setLabel('When in the VOD').setTextInputComponent(input('time', TextInputStyle.Short, 'e.g. 41:20 or 1:05:10', false, 8)),
+      new LabelBuilder().setLabel('Who, and anything else').setTextInputComponent(input('note', TextInputStyle.Paragraph, 'e.g. my ace in round 7', false, 300)));
+}
+
+// '41:20' or '1:05:10' as seconds, or null.
+const readClock = text => {
+  const parts = String(text ?? '').trim().split(':').map(Number);
+  if (!parts.length || parts.length > 3 || parts.some(part => !Number.isInteger(part) || part < 0)) return null;
+  return parts.reduce((sum, part) => sum * 60 + part, 0);
+};
+
+// A sent claim: posted in the lineup post for a leader to approve or turn down.
+async function bonusFormSent(interaction, scanId, key) {
+  const scan = store.scan(scanId);
+  const points = scan?.guildId === interaction.guildId ? await leaguePoints(scan.guildId, interaction.channelId) : null;
+  if (!points?.[key]) return interaction.reply({ content: 'That bonus is not given for this game.', flags: MessageFlags.Ephemeral });
+  const number = Number(interaction.fields.getTextInputValue('game'));
+  if (!Number.isInteger(number) || number < 1 || number > 9) return interaction.reply({ content: 'The game number is like `2`.', flags: MessageFlags.Ephemeral });
+  const typed = interaction.fields.getTextInputValue('time');
+  const at = typed ? readClock(typed) : null;
+  if (typed && at === null) return interaction.reply({ content: 'The time is like `41:20` or `1:05:10`.', flags: MessageFlags.Ephemeral });
+  const note = interaction.fields.getTextInputValue('note').trim();
+  const lines = ['🙋 **Bonus claim: ' + bonusKinds[key].name + '** +' + points[key] + ' — from <@' + interaction.user.id + '>',
+    'Game ' + number + (at !== null ? ' · [' + clock(at) + '](<' + videoUrl(scan.videoId, at) + '>)' : ' · [VOD](<' + videoUrl(scan.videoId) + '>)'),
+    ...(note ? ['> ' + note.replace(/\n+/g, ' ')] : []), '*Waiting for a leader.*'];
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('bonus:ok').setLabel('Approve').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('bonus:no').setLabel('Turn down').setStyle(ButtonStyle.Secondary));
+  await interaction.channel.send({ content: lines.join('\n'), components: [buttons], allowedMentions: { users: [interaction.user.id] } });
+  return interaction.reply({ content: 'Claim posted. A leader will check it.', flags: MessageFlags.Ephemeral });
+}
+
+// Approve or Turn down on a claim, for leaders.
+async function bonusDecide(interaction, approve) {
+  if (!await isLeader(interaction)) {
+    return interaction.reply({ content: 'Only ' + await leaderNames(interaction.guild) + ' can approve bonuses.', flags: MessageFlags.Ephemeral });
+  }
+  const lines = interaction.message.content.split('\n').filter(line => line !== '*Waiting for a leader.*');
+  lines[0] = lines[0].replace('🙋', approve ? '✅' : '❌');
+  lines.push((approve ? '**Approved**' : '**Turned down**') + ' by <@' + interaction.user.id + '>');
+  return interaction.update({ content: lines.join('\n'), components: [], allowedMentions: { parse: [] } });
 }
 
 // /scoreboards, for leaders, on the servers the worker is for.
@@ -1846,6 +1939,26 @@ async function scoreboards(interaction) {
       + config.team + ' vs Other Team`) ends and its VOD is up, the final scoreboards go in that lineup post and in '
       + where + (league ? ' for ' + league.name + ' games' : '') + '.\n'
       + 'The bot needs Send Messages in Posts and Attach Files in the lineup forums too.\n\n' + describe(configOf(guildId)).split('\n').filter(line => line.startsWith('**Scoreboards')).join('\n'));
+  }
+  if (sub === 'bonuses') {
+    const league = findLeague(config, interaction.options.getString('league', true));
+    if (!league) return reply('There is no league called **' + interaction.options.getString('league') + '**. `/setup show` lists them.');
+    if (!config.scoreboards) return reply('Set up scoreboards first with `/scoreboards setup`.');
+    const preset = interaction.options.getString('preset');
+    const key = interaction.options.getString('bonus');
+    const points = interaction.options.getInteger('points');
+    if ((key === null) !== (points === null)) return reply('Give a bonus and its points together.');
+    let list = { ...(config.scoreboards.bonuses?.[league.name] ?? {}) };
+    if (preset) list = preset === 'none' ? {} : { ...bonusPresets[preset] };
+    if (key) list[key] = points;
+    list = Object.fromEntries(Object.entries(list).filter(([, value]) => value > 0));
+    if (preset || key) {
+      store.saveConfig(guildId, { ...config, scoreboards: { ...config.scoreboards, bonuses: { ...config.scoreboards.bonuses, [league.name]: list } } });
+    }
+    const entries = Object.entries(bonusKinds).filter(([name]) => list[name]);
+    return reply('**' + league.name + ' bonuses**' + (entries.length ? '' : ': none, so no bonuses are posted.') + '\n'
+      + entries.map(([name, kind]) => '• ' + kind.name + ' +' + list[name] + ' — ' + kind.about + (kind.auto ? ' *(found by the bot)*' : ' *(claimed)*')).join('\n')
+      + '\nChange one with `bonus:` and `points:`; 0 turns it off.');
   }
   if (sub === 'off') {
     store.saveConfig(guildId, { ...config, scoreboards: null });
@@ -2258,6 +2371,19 @@ client.on(Events.InteractionCreate, interaction => {
   } else if (interaction.isButton() && interaction.customId === 'ticket:close') {
     label = 'Ticket close';
     run = () => ticketClose(interaction);
+  } else if (interaction.isButton() && interaction.customId.startsWith('bonus:claim:')) {
+    label = 'Claim bonus button';
+    run = () => bonusClaim(interaction, Number(interaction.customId.split(':')[2]));
+  } else if (interaction.isStringSelectMenu() && interaction.customId.startsWith('bonus:pick:')) {
+    label = 'Claim bonus pick';
+    run = () => interaction.showModal(bonusForm(Number(interaction.customId.split(':')[2]), interaction.values[0]));
+  } else if (interaction.isModalSubmit() && interaction.customId.startsWith('bonus:form:')) {
+    label = 'Claim bonus form';
+    const [, , scanId, key] = interaction.customId.split(':');
+    run = () => bonusFormSent(interaction, Number(scanId), key);
+  } else if (interaction.isButton() && (interaction.customId === 'bonus:ok' || interaction.customId === 'bonus:no')) {
+    label = 'Bonus decision';
+    run = () => bonusDecide(interaction, interaction.customId === 'bonus:ok');
   } else if (interaction.isButton() && interaction.customId === 'mygames:show') {
     label = 'My games button';
     run = () => myGamesShow(interaction);

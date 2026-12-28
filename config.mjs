@@ -3,7 +3,8 @@
 //
 // { team, timezone, leaders: [role], lineupRoles: [role], leagues: [{ name, forum, role, availability }],
 //   twitch: { channel, role } | null, patchNotes: { channel, role } | null, slots: [7 emojis] | null,
-//   scoreboards: { channel, leagues: { [league name]: channel }, streamer: { userId, login, name } } | null }
+//   scoreboards: { channel, leagues: { [league name]: channel }, bonuses: { [league name]: { [bonus]: points } },
+//     streamer: { userId, login, name } } | null }
 //
 // team: the name in game titles ('NØX vs 5*'). leaders: who may use the leader commands, besides Manage Server.
 // lineupRoles: roles that may be in any league's lineups besides the league's own (R6, the random 6th).

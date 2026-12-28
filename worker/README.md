@@ -7,7 +7,8 @@ and nothing is paid per scan.
 - `server.py`: the HTTP API and the job queue. Jobs are kept on disk, so a restart picks up where it was.
 - `detect.py`: the two-pass detector. Its docstring says how it works.
 - `templates/`: crops of the game's interface (the SEARCH AND DESTROY box, the VICTORY and DEFEAT headings, the
-  lobby's mode line) and the score digits 0 to 6, all at 1280x720.
+  lobby's mode line) and the score digits 0 to 6, all at 1280x720, and `table_digits.npz`, the player table's digits
+  from real scoreboards at 1440p and 1080p.
 - `maps.txt`: known map names. A reading a letter or two off becomes the listed spelling; add new maps as they come out.
 - `scoreboard-worker.service`: the systemd unit.
 
@@ -31,7 +32,7 @@ and nothing is paid per scan.
 ```
 scp server.py detect.py scoreboard@<worker>:/opt/scoreboard-worker/app/
 scp maps.txt scoreboard@<worker>:/opt/scoreboard-worker/app/
-scp templates/*.png scoreboard@<worker>:/opt/scoreboard-worker/app/templates/
+scp templates/*.png templates/*.npz scoreboard@<worker>:/opt/scoreboard-worker/app/templates/
 ssh scoreboard@<worker> sudo systemctl restart scoreboard-worker
 ssh scoreboard@<worker> sudo journalctl -u scoreboard-worker -n 200 --no-pager
 ```
@@ -44,6 +45,8 @@ The test VOD is a 71-minute clan battle of four games. On a GTX 1650 SUPER:
   times, results, scores and maps. One losing score was read correctly but flagged as hard to read. Downloading and
   scanning took about 5 minutes.
 - **Original upload (1440p60 HEVC):** the same four games, with nothing flagged, in 92 seconds.
+- **Player table:** all 288 kills, plants and defuses read correctly on the four scoreboards, at 1440p and from
+  Twitch at 1080p. Only 4v4 and 5v5 tables have been seen; a sixth row should work but is untested.
 - **Score digits:** all 80 read correctly. That's 72 from the round and final screens at 1440p, and 8 from the final
   screens at 1080p.
 

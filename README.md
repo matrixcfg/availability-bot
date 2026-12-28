@@ -151,6 +151,13 @@ the worker is the owner's machine.
    score and a VOD link. Then one message per game, giving the map, Victory or Defeat, the score and a timestamp
    link, with the screenshot attached exactly as it came from the video.
 6. Anything the worker isn't sure of is marked ⚠️ with the reason, for a leader to check.
+7. With league bonuses set (`/scoreboards bonuses`), the bonuses the scoreboards show are posted with the results.
+   Those are 20+ kills, 4+ plants by one player, an opponent with 0 kills, a 6-0 map, and the series ones (3-0,
+   Flawless, Reverse Sweep). The player table's names, kills, plants and defuses are read for this. A name is matched
+   to a member's Activision ID from `/playerinfo`, clan tag aside; otherwise it's shown as read.
+8. Bonuses the scoreboard can't show are claimed: aces, clutches, ninja defuses, executions, Comeback and Ice. The
+   lineup post's results have a **Claim bonus** button. A player picks the bonus and gives the game and the VOD time,
+   and the claim is posted there with **Approve** and **Turn down** buttons for leaders.
 
 If the stream's title changes to a second opponent, each game goes to its own lineup post. A stream that drops and
 restarts makes two VODs, and each posts its own games. If Twitch never posts a VOD (**Store past broadcasts** is
@@ -164,6 +171,7 @@ failing is tried 6 times over about 90 minutes.
 | `/scoreboards status` | The latest scans and how they're going |
 | `/scoreboards cancel scan:<n>` | Stops a scan |
 | `/scoreboards retry scan:<n>` | Runs a scan again |
+| `/scoreboards bonuses league:<name> [preset:<CBL\|PXL\|None>] [bonus:<bonus> points:<n>]` | Shows a league's bonus points, or sets them: a preset replaces the list, and one bonus at a time changes it (0 turns it off) |
 | `/scoreboards off` | Stops watching for game streams |
 
 The bot needs Send Messages and Attach Files in the results channel, and Send Messages in Posts and Attach Files in

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lineupDirectMessage, reminderDue, removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers, myGamesText, historyText } from './lineup.mjs';
+import { dueReminder, lineupDirectMessage, reminderDirectMessage, reminderDue, removeLeavers, watchAvailability, addPlayer, addSub, newLineup, openSpots, removePlayer, renderLineup, swapPlayers, myGamesText, historyText } from './lineup.mjs';
 
 test('a new lineup fills spots in order and puts the rest on the subs', () => {
   assert.deepEqual(newLineup(6, ['a', 'b', 'c']), { spots: ['a', 'b', 'c', null, null, null], subs: [] });
@@ -155,4 +155,19 @@ test('historyText keeps the latest changes when there are too many for one messa
   assert.ok(text.length <= 2000);
   assert.match(text, /…\d+ earlier\n/);
   assert.ok(text.endsWith('change number 99 by <@123456789012345678>'));
+});
+
+test('dueReminder: an hour before, then in the last 10 minutes, each once per start time', () => {
+  const minute = 60000;
+  const start = Date.UTC(2026, 11, 29, 2);
+  assert.equal(dueReminder({}, start, start - 61 * minute), null);
+  assert.equal(dueReminder({}, start, start - 60 * minute), 'hour');
+  assert.equal(dueReminder({}, start, start - 16 * minute), 'hour');
+  assert.equal(dueReminder({}, start, start - 14 * minute), null);
+  assert.equal(dueReminder({ remindedHour: start }, start, start - 50 * minute), null);
+  assert.equal(dueReminder({ remindedHour: start }, start, start - 8 * minute), 'soon');
+  assert.equal(dueReminder({ remindedHour: start, reminded: start }, start, start - 8 * minute), null);
+  assert.equal(dueReminder({ remindedHour: start - 3600000 }, start, start - 40 * minute), 'hour'); // the game moved
+  assert.match(reminderDirectMessage('NØX vs NF', 'https://x', 100, 2), /spot 2/);
+  assert.match(reminderDirectMessage('NØX vs NF', 'https://x', 100, null), /a sub/);
 });

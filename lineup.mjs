@@ -124,6 +124,21 @@ export function reminderDue(saved, start, now, lead = 10 * 60000) {
   return Number.isFinite(start) && start - lead <= now && now < start && saved.reminded !== start;
 }
 
+// Which reminder is due now: 'soon' in the last 10 minutes (as reminderDue), 'hour' from an hour before until 15
+// minutes before (so a game made late gets the hour one only if there's time for both), or null. Each once per
+// start time: saved.reminded and saved.remindedHour hold the start time each was sent for.
+export function dueReminder(saved, start, now) {
+  if (reminderDue(saved, start, now)) return 'soon';
+  if (Number.isFinite(start) && start - 60 * 60000 <= now && now < start - 15 * 60000 && saved.remindedHour !== start) return 'hour';
+  return null;
+}
+
+// The direct message each player and sub gets with a reminder. spot: their spot number (from 1), or null for a sub.
+export function reminderDirectMessage(title, link, unix, spot) {
+  return '⏰ **' + title + '** starts <t:' + unix + ':R> (<t:' + unix + ':t>). '
+    + (spot ? "You're in the lineup, spot " + spot + '.' : "You're a sub.") + '\n' + link;
+}
+
 // What the My games button shows a member, only to them: each game still to come (or under way) that they are in the
 // lineup or subs for, soonest first. games: [{ title, url, start (ms), spots, subs }].
 export function myGamesText(userId, games, now) {

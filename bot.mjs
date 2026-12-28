@@ -3,7 +3,7 @@ import {
   GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, LabelBuilder, MessageFlags, ModalBuilder,
   PermissionFlagsBits, Routes, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import { addPlayer, addSub, lineupDirectMessage, newLineup, openSpots, reminderDue, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability, myGamesText, historyText } from './lineup.mjs';
+import { addPlayer, addSub, dueReminder, lineupDirectMessage, newLineup, openSpots, reminderDirectMessage, removeLeavers, removePlayer, renderLineup, swapPlayers, watchAvailability, myGamesText, historyText } from './lineup.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1333,13 +1333,15 @@ async function takeOut(thread, change) {
   console.log('Lineup ' + thread.name + ': ' + result.note.replace(/<@\d+>/g, 'someone'));
 }
 
-// Reposts each lineup in its thread 5 to 10 minutes before the game (the check runs every 5 minutes), so it does
-// not have to be found above the chat. Pings the players and subs, except on a test post.
+// Reposts each lineup in its thread an hour before the game and again 5 to 10 minutes before (the check runs every 5
+// minutes), so it does not have to be found above the chat. Pings the players and subs and messages each of them
+// directly, except on a test post. A member with direct messages turned off is skipped.
 async function remindLineups() {
   for (const threadId of store.liveLineups()) {
     const saved = store.lineup(threadId);
     const start = gameStart(saved);
-    if (!reminderDue(saved, start, Date.now())) continue;
+    const due = dueReminder(saved, start, Date.now());
+    if (!due) continue;
     try {
       const thread = await client.channels.fetch(threadId);
       const players = [...saved.spots, ...saved.subs].filter(Boolean);
@@ -1348,8 +1350,20 @@ async function remindLineups() {
         content: '⏰ **Game starts <t:' + unix + ':R>** (<t:' + unix + ':t>). The lineup:\n\n' + renderLineup(saved),
         allowedMentions: { parse: [], users: saved.quiet ? [] : players },
       });
-      store.saveLineup(threadId, { ...store.lineup(threadId), reminded: start });
-      console.log('Lineup ' + thread.name + ': reposted before the game.');
+      // Saved before the messages go, so a restart part way through doesn't send the post twice.
+      store.saveLineup(threadId, { ...store.lineup(threadId), ...(due === 'hour' ? { remindedHour: start } : { reminded: start }) });
+      let closed = 0;
+      if (!saved.quiet) {
+        for (const id of players) {
+          const spot = saved.spots.indexOf(id);
+          await client.users.send(id, { content: reminderDirectMessage(thread.name, thread.url, unix, spot >= 0 ? spot + 1 : null) }).catch(error => {
+            if (error.code !== 50007) console.error('Could not message ' + id + ' about ' + thread.name + ':', error.message);
+            closed++;
+          });
+        }
+      }
+      console.log('Lineup ' + thread.name + ': reposted ' + (due === 'hour' ? 'an hour' : 'just') + ' before the game'
+        + (saved.quiet ? '.' : ', messaged ' + (players.length - closed) + ' of ' + players.length + ' players directly.'));
     } catch (error) {
       if (gone.has(error.code)) continue; // the post was deleted: the follower check drops it
       console.error('Could not repost lineup ' + threadId + ':', error.message);

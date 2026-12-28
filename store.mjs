@@ -36,6 +36,10 @@ export function openStore(file, { home = null } = {}) {
   if (!db.prepare('PRAGMA table_info(lineup)').all().some(column => column.name === 'reminded')) {
     db.exec('ALTER TABLE lineup ADD COLUMN reminded INTEGER');
   }
+  // The same for the reminder an hour before the game.
+  if (!db.prepare('PRAGMA table_info(lineup)').all().some(column => column.name === 'reminded_hour')) {
+    db.exec('ALTER TABLE lineup ADD COLUMN reminded_hour INTEGER');
+  }
   // Every change to each lineup, for leaders (the History button). Kept 30 days after the change, past the game.
   db.exec(`CREATE TABLE IF NOT EXISTS lineup_history (
     thread_id TEXT NOT NULL,
@@ -203,8 +207,8 @@ export function openStore(file, { home = null } = {}) {
   const saveWeek = db.prepare('INSERT OR REPLACE INTO availability_week (channel_id, monday, message_ids) VALUES (?, ?, ?)');
   const getWeeks = db.prepare('SELECT monday, message_ids FROM availability_week WHERE channel_id = ? ORDER BY monday');
   const dropWeek = db.prepare('DELETE FROM availability_week WHERE channel_id = ? AND monday = ?');
-  const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet, watch, reminded) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-  const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet, watch, reminded FROM lineup WHERE thread_id = ?');
+  const saveLineup = db.prepare('INSERT OR REPLACE INTO lineup (thread_id, spots, subs, head, foot, quiet, watch, reminded, reminded_hour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const getLineup = db.prepare('SELECT spots, subs, head, foot, quiet, watch, reminded, reminded_hour FROM lineup WHERE thread_id = ?');
   const dropLineup = db.prepare('DELETE FROM lineup WHERE thread_id = ?');
   const addHistory = db.prepare('INSERT INTO lineup_history (thread_id, at, text) VALUES (?, ?, ?)');
   const getHistory = db.prepare('SELECT at, text FROM lineup_history WHERE thread_id = ? ORDER BY at, rowid');
@@ -234,16 +238,16 @@ export function openStore(file, { home = null } = {}) {
     due: now => due.all(now),
     done: threadId => { done.run(threadId); },
     retry: (threadId, when) => { retry.run(when, threadId); },
-    saveLineup: (threadId, { spots, subs, head, foot, quiet = false, watch = null, reminded = null }) => {
+    saveLineup: (threadId, { spots, subs, head, foot, quiet = false, watch = null, reminded = null, remindedHour = null }) => {
       saveLineup.run(threadId, JSON.stringify(spots), JSON.stringify(subs), head, foot, quiet ? 1 : 0, watch ? JSON.stringify(watch) : null,
-        reminded);
+        reminded, remindedHour);
     },
-    // { spots, subs, head, foot, quiet, watch, reminded }, or null for a post the bot has no lineup for
+    // { spots, subs, head, foot, quiet, watch, reminded, remindedHour }, or null for a post the bot has no lineup for
     lineup: threadId => {
       const row = getLineup.get(threadId);
       return row
         ? { spots: JSON.parse(row.spots), subs: JSON.parse(row.subs), head: row.head, foot: row.foot, quiet: row.quiet === 1,
-          watch: row.watch ? JSON.parse(row.watch) : null, reminded: row.reminded ?? null }
+          watch: row.watch ? JSON.parse(row.watch) : null, reminded: row.reminded ?? null, remindedHour: row.reminded_hour ?? null }
         : null;
     },
     dropLineup: threadId => { dropLineup.run(threadId); },

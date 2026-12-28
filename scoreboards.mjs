@@ -3,9 +3,11 @@
 
 const minute = 60000;
 const hour = 60 * minute;
-export const offlineGrace = 10 * minute; // a stream gone this long has ended; a drop and reconnect is shorter
+// A stream gone this long has ended: long enough that one missed Twitch check isn't taken as the end, short so the
+// scan starts soon. A drop and reconnect after this is a new stream, scanned as a backup (see backupPlan).
+export const offlineGrace = 2 * minute;
 export const vodWait = 3 * hour; // a VOD that has not shown up this long after the stream is not coming
-export const vodPoll = 2 * minute;
+export const vodPoll = minute;
 export const maxTries = 6;
 
 // A Twitch VOD ID from what a leader typed: a twitch.tv/videos link or the number. null if it cannot be one.

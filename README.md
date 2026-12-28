@@ -145,8 +145,8 @@ the worker is the owner's machine.
    matter, but `Ø` and `*` do. Only games starting from 6 hours before to 3 hours after count.
 2. If the title names no game, the bot picks the one lineup game the streamer was in that started during the stream,
    and says it matched by time. If there's more than one, it doesn't guess.
-3. Once the stream has been offline for 10 minutes and Twitch's VOD of it has stopped growing, the worker downloads
-   the VOD and finds the final scoreboards.
+3. Once the stream has been offline for 2 minutes and Twitch's VOD of it has stopped growing (checked each minute),
+   the worker downloads the VOD and finds the final scoreboards, usually starting 3 to 4 minutes after the stream ends.
 4. Progress shows in one message in the lineup post, edited as it goes.
 5. The results go in the lineup post and in the results channel. First comes a summary: games played, the series
    score and a VOD link. Then one message per game, giving the map, Victory or Defeat, the score and a timestamp

@@ -18,8 +18,8 @@ import { followUpText, openingText, panelText, ticketName, ticketTextLimit } fro
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
-  assignGames, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, offlineGrace, progressText, readVideoId, resultsHead,
-  retryDelay, statusText, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
+  assignGames, durationSeconds, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
+  retryDelay, statusText, threadOpponent, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
 } from './scoreboards.mjs';
 import { indexUrl, modernWarfarePages, pageMessage, planPatchNotes, readPage, site, updateMessage } from './patchnotes.mjs';
 import {
@@ -184,9 +184,12 @@ const scoreboardsCommand = new SlashCommandBuilder()
   .setDescription("Final scoreboard screenshots from the Twitch VODs of the team's games")
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
   .addSubcommand(sub => sub.setName('setup').setDescription('Whose streams are the games, and where results go (they also go in the lineup post)')
-    .addStringOption(option => option.setName('twitch').setDescription('The Twitch channel the games are streamed on').setRequired(true))
-    .addChannelOption(option => option.setName('channel').setDescription('The results channel').setRequired(true)
-      .addChannelTypes(ChannelType.GuildText)))
+    .addChannelOption(option => option.setName('channel')
+      .setDescription("The results channel. A forum gets one post per opposing team, named like the team")
+      .setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum))
+    .addStringOption(option => option.setName('twitch').setDescription('The Twitch channel the games are streamed on (needed the first time)'))
+    .addStringOption(option => option.setName('league').setDescription("Only this league's results go there; leave it out for the rest")
+      .setMaxLength(20)))
   .addSubcommand(sub => sub.setName('scan').setDescription('Scan a Twitch VOD now')
     .addStringOption(option => option.setName('vod').setDescription('The VOD link, like twitch.tv/videos/123456789').setRequired(true))
     .addChannelOption(option => option.setName('game').setDescription("The game's lineup post, to post the results there too")
@@ -1689,8 +1692,12 @@ async function scanStep(scan, now) {
 async function showProgress(scan, job = null) {
   const content = progressText({ ...scan, title: scanTitle(scan) }, job);
   if (scanShown.get(scan.id) === content) return;
-  const channelId = scan.channelId ?? scan.links[0]?.threadId ?? configOf(scan.guildId)?.scoreboards?.channel;
-  if (!channelId) return;
+  let channelId = scan.channelId ?? scan.links[0]?.threadId;
+  if (!channelId) {
+    const place = await resultsPlace(scan.guildId, null);
+    if (!place) return;
+    channelId = place.id;
+  }
   const channel = await client.channels.fetch(channelId);
   if (scan.messageId && scan.channelId === channelId) {
     try {
@@ -1713,22 +1720,63 @@ async function tellGames(scan, content) {
   }
 }
 
+// Where a game's results go besides its lineup post: its league's results channel, or the server's. null if none.
+async function resultsChannelId(guildId, link) {
+  const config = configOf(guildId);
+  if (!config?.scoreboards) return null;
+  if (link) {
+    const thread = await client.channels.fetch(link.threadId).catch(() => null);
+    const league = thread ? leagueOfForum(config, thread.parentId) : null;
+    if (league && config.scoreboards.leagues?.[league.name]) return config.scoreboards.leagues[league.name];
+  }
+  return config.scoreboards.channel ?? null;
+}
+
+// The channel to post a game's results in: a text channel as it is, or in a forum, the post for that opposing team
+// (named like the team, whatever its case or spacing), made if there is none yet. A VOD scanned without a game goes
+// in a post called Scoreboards. link: the game, or null.
+async function resultsPlace(guildId, link) {
+  const channelId = await resultsChannelId(guildId, link);
+  if (!channelId) return null;
+  const channel = await client.channels.fetch(channelId);
+  if (channel.type !== ChannelType.GuildForum) return channel;
+  const name = (link && threadOpponent(link.title)) || 'Scoreboards';
+  const same = thread => normal(thread.name) === normal(name);
+  const active = await channel.threads.fetchActive();
+  let post = active.threads.find(same);
+  if (!post) {
+    const archived = await channel.threads.fetchArchived({ limit: 100 });
+    post = archived.threads.find(same);
+    if (post?.archived) await post.setArchived(false);
+  }
+  if (!post) {
+    post = await channel.threads.create({ name: name.slice(0, 100), message: { content: 'Results vs **' + name + '**', allowedMentions: { parse: [] } } });
+    console.log('Scoreboards: made the results post "' + name + '".');
+  }
+  return post;
+}
+
 // Before posting anything: every place the results go must take messages with files, so a missing permission stops
 // the scan (to be tried again) before half the results are up.
 async function checkResultsChannels(scan) {
-  const resultsChannel = configOf(scan.guildId)?.scoreboards?.channel;
-  for (const channelId of new Set([...scan.links.map(link => link.threadId), resultsChannel].filter(Boolean))) {
+  const ids = new Set(scan.links.map(link => link.threadId));
+  for (const link of scan.links.length ? scan.links : [null]) ids.add(await resultsChannelId(scan.guildId, link));
+  ids.delete(null);
+  for (const channelId of ids) {
     const channel = await client.channels.fetch(channelId);
     const me = await channel.guild.members.fetchMe();
-    const needs = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.AttachFiles,
-      channel.isThread() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages];
+    const needs = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.AttachFiles, ...(channel.isThread()
+      ? [PermissionFlagsBits.SendMessagesInThreads]
+      : channel.type === ChannelType.GuildForum
+        ? [PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ReadMessageHistory]
+        : [PermissionFlagsBits.SendMessages])];
     const missing = channel.permissionsFor(me)?.missing(needs) ?? ['ViewChannel'];
     if (missing.length) throw new Error('the bot needs ' + missing.join(', ') + ' in <#' + channelId + '>');
   }
 }
 
 // The results: a first message, then one message a game with its screenshot as the worker saved it, untouched.
-// In each game's lineup post and in the results channel.
+// In each game's lineup post and in the results channel (in a forum, the opposing team's post).
 async function postResults(scan, job) {
   const found = [...(job.games ?? [])].sort((a, b) => a.offset - b.offset);
   const files = new Map();
@@ -1736,10 +1784,12 @@ async function postResults(scan, job) {
   const groups = scan.links.length
     ? (found.length ? assignGames(found, scan.links, scan.startedAt ?? 0) : [{ link: scan.links[0], games: [] }])
     : [{ link: null, games: found }];
-  const resultsChannel = configOf(scan.guildId)?.scoreboards?.channel;
   for (const { link, games } of groups) {
-    for (const channelId of new Set([link?.threadId, resultsChannel].filter(Boolean))) {
-      const channel = await client.channels.fetch(channelId);
+    const places = [];
+    if (link) places.push(await client.channels.fetch(link.threadId));
+    const results = await resultsPlace(scan.guildId, link);
+    if (results && !places.some(place => place.id === results.id)) places.push(results);
+    for (const channel of places) {
       const limit = uploadLimit(channel.guild.premiumTier);
       const head = resultsHead({ title: link?.title ?? null, videoId: scan.videoId, games, matchedBy: scan.matchedBy });
       await channel.send({ content: head, allowedMentions: { parse: [] } });
@@ -1766,20 +1816,36 @@ async function scoreboards(interaction) {
   const config = configOf(guildId);
   const own = id => { const scan = store.scan(id); return scan?.guildId === guildId ? scan : null; };
   if (sub === 'setup') {
-    const login = readLogin(interaction.options.getString('twitch', true));
-    if (!login) return reply('That is not a Twitch name: use the name from the channel link.');
     const channel = interaction.options.getChannel('channel', true);
+    const typed = interaction.options.getString('twitch');
+    const leagueName = interaction.options.getString('league');
+    const league = leagueName ? findLeague(config, leagueName) : null;
+    if (leagueName && !league) return reply('There is no league called **' + leagueName + '**. `/setup show` lists them.');
+    const login = typed ? readLogin(typed) : null;
+    if (typed && !login) return reply('That is not a Twitch name: use the name from the channel link.');
+    if (!login && !config.scoreboards?.streamer) return reply('Give the Twitch channel the games are streamed on, with `twitch:`.');
     const me = await interaction.guild.members.fetchMe();
-    const missing = channel.permissionsFor(me)?.missing([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-      PermissionFlagsBits.AttachFiles]) ?? ['ViewChannel'];
+    const needs = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles,
+      ...(channel.type === ChannelType.GuildForum ? [PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ReadMessageHistory] : [])];
+    const missing = channel.permissionsFor(me)?.missing(needs) ?? ['ViewChannel'];
     if (missing.length) return reply('The bot needs ' + missing.join(', ') + ' in <#' + channel.id + '>.');
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const [user] = await twitch.users([login]);
-    if (!user) return reply('There is no Twitch channel called **' + login + '**.');
-    store.saveConfig(guildId, { ...config, scoreboards: { channel: channel.id, streamer: { userId: user.id, login: user.login, name: user.display_name } } });
-    return reply('Watching **' + user.display_name + "**'s streams. When a stream titled like the lineup post (`"
-      + config.team + ' vs Other Team`) ends and its VOD is up, the final scoreboards go in that lineup post and in <#' + channel.id + '>.\n'
-      + 'The bot needs Send Messages in Posts and Attach Files in the lineup forums too.');
+    let streamer = config.scoreboards?.streamer;
+    if (login) {
+      const [user] = await twitch.users([login]);
+      if (!user) return reply('There is no Twitch channel called **' + login + '**.');
+      streamer = { userId: user.id, login: user.login, name: user.display_name };
+    }
+    const before = config.scoreboards ?? { channel: null, leagues: {} };
+    const scoreboardsConfig = league
+      ? { ...before, streamer, leagues: { ...before.leagues, [league.name]: channel.id } }
+      : { ...before, streamer, channel: channel.id };
+    store.saveConfig(guildId, { ...config, scoreboards: scoreboardsConfig });
+    const where = channel.type === ChannelType.GuildForum ? '<#' + channel.id + '> (in the opposing team\'s post)' : '<#' + channel.id + '>';
+    return reply('Watching **' + streamer.name + "**'s streams. When a stream titled like the lineup post (`"
+      + config.team + ' vs Other Team`) ends and its VOD is up, the final scoreboards go in that lineup post and in '
+      + where + (league ? ' for ' + league.name + ' games' : '') + '.\n'
+      + 'The bot needs Send Messages in Posts and Attach Files in the lineup forums too.\n\n' + describe(configOf(guildId)).split('\n').filter(line => line.startsWith('**Scoreboards')).join('\n'));
   }
   if (sub === 'off') {
     store.saveConfig(guildId, { ...config, scoreboards: null });
@@ -1797,7 +1863,7 @@ async function scoreboards(interaction) {
     const thread = interaction.options.getChannel('game');
     // Any post in a league's forum: the bot forgets a lineup 4 hours after the game, and the post is still the game's.
     if (thread && !leagueOfForum(config, thread.parentId)) return reply('<#' + thread.id + '> is not a lineup post.');
-    if (!thread && !config.scoreboards?.channel) return reply('Pick a results channel first with `/scoreboards setup`, or give the game.');
+    if (!thread && !config.scoreboards?.channel) return reply('Pick a results channel first with `/scoreboards setup` (without a league), or give the game.');
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const [video] = await twitch.videos([videoId]);
     if (!video) return reply('Twitch has no VOD ' + videoId + '. It may be deleted, or still processing.');
@@ -1806,7 +1872,7 @@ async function scoreboards(interaction) {
       matchedBy: thread ? 'leader' : null, state: 'queued', requestedBy: interaction.user.id });
     console.log('Scoreboards: scan #' + id + ' of VOD ' + videoId + ' asked for by ' + interaction.user.id + '.');
     checkLive().catch(() => {});
-    return reply('Scan #' + id + ' is queued. Its progress shows in <#' + (thread?.id ?? config.scoreboards.channel) + '>.');
+    return reply('Scan #' + id + ' is queued. Its progress shows in ' + (thread ? '<#' + thread.id + '>' : 'the results channel') + '.');
   }
   const scan = own(interaction.options.getInteger('scan', true));
   if (!scan) return reply('There is no scan with that number here. `/scoreboards status` lists them.');

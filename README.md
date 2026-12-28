@@ -159,7 +159,7 @@ failing is tried 6 times over about 90 minutes.
 
 | Command (leaders) | Does |
 | --- | --- |
-| `/scoreboards setup twitch:<channel> channel:#results` | Whose streams are the games, and the results channel |
+| `/scoreboards setup channel:#results twitch:<channel> league:<name>` | Whose streams are the games (needed the first time), and the results channel. A forum gets one post per opposing team, named like the team; an existing post with that name is used. With `league:`, only that league's results go there |
 | `/scoreboards scan vod:<link> [game:<lineup post>]` | Scans a VOD now, e.g. a game that wasn't streamed with the right title |
 | `/scoreboards status` | The latest scans and how they're going |
 | `/scoreboards cancel scan:<n>` | Stops a scan |

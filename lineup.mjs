@@ -124,7 +124,7 @@ export function reminderDue(saved, start, now, lead = 10 * 60000) {
   return Number.isFinite(start) && start - lead <= now && now < start && saved.reminded !== start;
 }
 
-// Which reminder is due now: 'soon' in the last 10 minutes (as reminderDue), 'hour' from an hour before until 15
+// Which reminder is due now: 'soon' from 10 minutes before (as reminderDue; one made later goes at once), 'hour' from an hour before until 15
 // minutes before (so a game made late gets the hour one only if there's time for both), or null. Each once per
 // start time: saved.reminded and saved.remindedHour hold the start time each was sent for.
 export function dueReminder(saved, start, now) {

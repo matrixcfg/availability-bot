@@ -1333,8 +1333,8 @@ async function takeOut(thread, change) {
   console.log('Lineup ' + thread.name + ': ' + result.note.replace(/<@\d+>/g, 'someone'));
 }
 
-// Reposts each lineup in its thread an hour before the game and again 5 to 10 minutes before (the check runs every 5
-// minutes), so it does not have to be found above the chat. Pings the players and subs and messages each of them
+// Reposts each lineup in its thread an hour before the game and again 10 minutes before (the check runs every 20
+// seconds), so it does not have to be found above the chat. Pings the players and subs and messages each of them
 // directly, except on a test post. A member with direct messages turned off is skipped.
 async function remindLineups() {
   for (const threadId of store.liveLineups()) {
@@ -2550,13 +2550,23 @@ client.once(Events.ClientReady, async ready => {
       await dropLeavers().catch(error => console.error('Leaver check failed:', error));
       // After the lineups: someone taken out of one for leaving is not also reported there as no longer available.
       await unmark().catch(error => console.error('Reaction check failed:', error));
-      await remindLineups().catch(error => console.error('Lineup repost failed:', error));
       for (const { guildId } of store.configs()) {
         await syncTwitch(guildId).catch(error => console.error('Twitch sync failed:', error.message));
       }
     };
     check();
     setInterval(check, 5 * 60000);
+    // Every 20 seconds, so each reminder goes out on time (an hour and 10 minutes before). It only reads the database
+    // until one is due. A run still sending when the next is due is not overlapped, so nothing goes twice.
+    let reminding = false;
+    const remind = async () => {
+      if (reminding) return;
+      reminding = true;
+      await remindLineups().catch(error => console.error('Lineup repost failed:', error));
+      reminding = false;
+    };
+    remind();
+    setInterval(remind, 20000);
     let notesFailing = false; // log a run of failures once, not every check
     const notes = () => checkPatchNotes().then(() => { notesFailing = false; }, error => {
       if (!notesFailing) console.error('Patch notes check failed:', error.message);

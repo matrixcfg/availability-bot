@@ -15,6 +15,13 @@ test('map bonuses come from the final scoreboard, for the league that gives them
   assert.deepEqual(findBonuses(games, null).maps, [[]]);
 });
 
+test('a table with impossible numbers (a menu over the scoreboard) gives no bonuses', () => {
+  const covered = game('defeat', null, 6, { us: [player('Cholo', 164, 31), player('Matrix', 872, 39604)], them: [player('a', 9)] });
+  assert.deepEqual(findBonuses([covered], bonusPresets.PXL).maps, [[]]);
+  const plants = game('victory', 6, 0, { us: [player('x', 10, 7)], them: [player('a', 0)] }); // 7 plants in 6 rounds
+  assert.deepEqual(findBonuses([plants], bonusPresets.CBL).maps, [[]]);
+});
+
 test('an empty cell is not 0 kills, and an unsure read is marked', () => {
   const games = [game('victory', 6, 0, { us: [player('x', 20, 0, 0, false)], them: [player('a', null)] })];
   const found = findBonuses(games, bonusPresets.CBL);

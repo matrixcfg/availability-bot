@@ -257,14 +257,20 @@ def map_before(readings, before, after=0):
 
 
 def known_map(name):
-    """A map name as maps.txt spells it when the reading is close to one (a letter or two off), else as read."""
-    known = [line.strip() for line in MAPS_FILE.read_text().splitlines() if line.strip() and not line.startswith('#')] \
-        if MAPS_FILE.exists() else []
+    """A map name as maps.txt spells it when the reading is close to one (a letter or two off), else as read. Close is
+    0.75 alike, or 0.6 when no other map comes near (MIMSTR, NI read as M and the Y lost, is 0.71 Ministry)."""
+    known = known_maps()
     if not known:
         return name.title()
     same = lambda each: SequenceMatcher(None, name.replace(' ', '').upper(), each.replace(' ', '').upper()).ratio()
-    best = max(known, key=same)
-    return best if same(best) >= 0.75 else name.title()
+    ranked = sorted(known, key=same, reverse=True)
+    best, second = same(ranked[0]), same(ranked[1]) if len(ranked) > 1 else 0.0
+    return ranked[0] if best >= 0.75 or (best >= 0.6 and best - second >= 0.2) else name.title()
+
+
+def known_maps():
+    return [line.strip() for line in MAPS_FILE.read_text().splitlines() if line.strip() and not line.startswith('#')] \
+        if MAPS_FILE.exists() else []
 
 
 # The player table: rows from the top, in the 1280x720 frame, and each side's columns as (x0, x1).
@@ -340,9 +346,9 @@ def read_name(frame, x0, x1, row):
     return re.sub(r'\s+', ' ', _ocr(binary, '--psm 7')).strip()
 
 
-def read_table(frame):
+def read_table(frame, names=True):
     """{'us': [...], 'them': [...]}: each side's players top to bottom as {name, kills, plants, defuses, sure}. A row
-    with no kills number is no player (an empty cell is never taken as 0)."""
+    with no kills number is no player (an empty cell is never taken as 0). names=False skips the slow name OCR."""
     table = {}
     for side, columns in TABLE_COLUMNS.items():
         players = []
@@ -352,11 +358,39 @@ def read_table(frame):
                 break
             plants, plants_sure = read_number(frame, *columns['plants'], row)
             defuses, defuses_sure = read_number(frame, *columns['defuses'], row)
-            players.append({'name': read_name(frame, *columns['name'], row), 'kills': kills, 'plants': plants,
-                            'defuses': defuses, 'sure': kills_sure and plants_sure and defuses_sure
+            players.append({'name': read_name(frame, *columns['name'], row) if names else '', 'kills': kills,
+                            'plants': plants, 'defuses': defuses, 'sure': kills_sure and plants_sure and defuses_sure
                             and plants is not None and defuses is not None})
         table[side] = players
     return table
+
+
+# The most a player can get in one Search and Destroy game: 11 rounds at most (6-5), one plant or defuse a round, and
+# no more kills a round than the other side has players.
+MOST_ROUNDS = 11
+
+
+def table_whole(table):
+    """True when a read table could be a real one: both sides there (not always the same size: players leave) and every
+    number possible. Anything over the top (a 3-digit kills count) means something was covering the table, like a
+    menu or an overlay."""
+    us, them = table.get('us', []), table.get('them', [])
+    if len(us) < 2 or len(them) < 2:
+        return False
+    for player in us + them:
+        if player['plants'] is None or player['defuses'] is None:
+            return False
+        if player['kills'] > MOST_ROUNDS * len(us) or player['plants'] > MOST_ROUNDS or player['defuses'] > MOST_ROUNDS:
+            return False
+    return True
+
+
+def score_whole(frame, result, scale):
+    """True when the big score reads as a final one: the winner's 6, and a losing score of 0 to 5."""
+    us, _ = read_digit(frame, DIGIT_LEFT, scale)
+    them, _ = read_digit(frame, DIGIT_RIGHT, scale)
+    winner, loser = (us, them) if result == 'victory' else (them, us)
+    return winner == 6 and loser is not None and loser <= 5
 
 
 def _clearness(gray):
@@ -397,12 +431,16 @@ def group(finals):
 
 
 def best_frame(video, first, last, result, duration):
-    """The clearest still frame of a final scoreboard, at full resolution: (time, bgr frame) or None."""
+    """The clearest still frame of a final scoreboard, at full resolution: (time, bgr frame, whole) or None.
+
+    Sharpness alone is not enough: a Start menu or overlay over the scoreboard is crisp text and wins on it. So a frame
+    whose score and table both read as possible beats any that don't, and one with only a possible table beats one
+    with neither. whole is True only for the first kind."""
     start = max(0.0, first - 3)
     length = min(duration, last + 4) - start
     native = _native(video)
     scale = native[0] / W
-    best, previous = None, None
+    best, previous, checked = None, None, -999.0
     for at, frame in _decode(video, native, start=start, length=length, colour=True):
         small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (W, H), interpolation=cv2.INTER_AREA)
         moving = None if previous is None else float(np.mean(cv2.absdiff(small, previous)))
@@ -410,9 +448,16 @@ def best_frame(video, first, last, result, duration):
         if classify(small) != result or moving is None or moving > STILL:
             continue
         clear = _clearness(small)
-        if best is None or clear > best[0]:
-            best = (clear, at, frame.copy())
-    return (best[1], best[2]) if best else None
+        # Reading the table takes about a tenth of a second, so only frames that could win are read: a clearer one,
+        # or, while no whole one has been found, one every quarter second.
+        if best is not None and clear <= best[0][1] and (best[0][0] == 2 or at - checked < 0.25):
+            continue
+        checked = at
+        table = table_whole(read_table(frame, names=False))
+        rank = (2 if table and score_whole(frame, result, scale) else 1 if table else 0, clear)
+        if best is None or rank > best[0]:
+            best = (rank, at, frame.copy())
+    return (best[1], best[2], best[0][0] == 2) if best else None
 
 
 def scan(video, folder, progress):
@@ -431,8 +476,8 @@ def scan(video, folder, progress):
         picked = best_frame(video, first, last, result, duration)
         if not picked:
             continue
-        at, frame = picked
-        why = []
+        at, frame, whole = picked
+        why = [] if whole else ['the scoreboard looked covered (a menu or overlay?) in every frame']
         heading = read_heading(frame, result, scale)
         if heading not in ('VICTORY', 'DEFEAT'):
             why.append('heading read as "%s"' % heading)
@@ -449,7 +494,13 @@ def scan(video, folder, progress):
         name = map_before(maps, first, games[number - 2][1] if number > 1 else 0)
         if not name:
             why.append('map not found in the lobby')
+        elif known_maps() and name not in known_maps():
+            why.append('map read as "%s", which is not in the map list' % name)
         players = read_table(frame)
+        if not table_whole(players):
+            # A covered table reads as junk (a 164-kill game): give no bonuses from it at all.
+            why.append("the player table couldn't be read, so no bonuses were taken from it")
+            players = {'us': [], 'them': []}
         file = 'game-%d.png' % number
         if not cv2.imwrite(str(Path(folder) / file), frame, [cv2.IMWRITE_PNG_COMPRESSION, 6]):
             raise RuntimeError('could not save ' + file)

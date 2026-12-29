@@ -77,8 +77,13 @@ export function findBonuses(games, points) {
   const maps = games.map(game => {
     const found = [];
     const won = game.result === 'victory';
-    const us = game.players?.us ?? [];
-    const them = game.players?.them ?? [];
+    // A table where anyone has more than the game allows (a 164-kill game, from a menu over the scoreboard) is junk:
+    // no bonuses from it. A game is 11 rounds at most, with one plant or defuse a round and at most 6 kills a round.
+    const rounds = Number.isInteger(game.us) && Number.isInteger(game.them) ? game.us + game.them : 11;
+    const possible = player => (player.kills ?? 0) <= rounds * 6 && (player.plants ?? 0) <= rounds && (player.defuses ?? 0) <= rounds;
+    const junk = ![...game.players?.us ?? [], ...game.players?.them ?? []].every(possible);
+    const us = junk ? [] : game.players?.us ?? [];
+    const them = junk ? [] : game.players?.them ?? [];
     for (const player of us) {
       if (gives('kills20') && player.kills >= 20) found.push(bonus('kills20', { player: player.name, detail: player.kills + ' kills', sure: player.sure }));
       if (gives('plants4') && player.plants >= 4) found.push(bonus('plants4', { player: player.name, detail: player.plants + ' plants', sure: player.sure }));

@@ -29,6 +29,8 @@ import cv2
 import numpy as np
 import pytesseract
 
+import vision
+
 TEMPLATES = Path(__file__).parent / 'templates'
 MAPS_FILE = Path(__file__).parent / 'maps.txt'
 W, H = 1280, 720
@@ -461,12 +463,15 @@ def best_frame(video, first, last, result, duration):
 
 
 def scan(video, folder, progress):
-    """[{offset, result, us, them, map, review, why, file, players}] for each completed game, oldest first. Each PNG is saved in
-    folder under its file name."""
+    """[{offset, result, us, them, map, review, why, file, players, reader}] for each completed game, oldest first.
+    Each PNG is saved in folder under its file name. With an OpenAI key the model finds and reads the scoreboards
+    (vision.py); without one the templates and OCR here do."""
     video = Path(video)
     width, height, duration = _probe(video)
     if abs(width / height - 16 / 9) > 0.02:
         raise RuntimeError('the VOD is %dx%d; only 16:9 is supported' % (width, height))
+    if vision.enabled():
+        return scan_with_vision(video, folder, progress, duration)
     scale = width / W
     finals, maps = pass_one(video, duration, progress)
     games = group(finals)
@@ -477,33 +482,140 @@ def scan(video, folder, progress):
         if not picked:
             continue
         at, frame, whole = picked
-        why = [] if whole else ['the scoreboard looked covered (a menu or overlay?) in every frame']
-        heading = read_heading(frame, result, scale)
-        if heading not in ('VICTORY', 'DEFEAT'):
-            why.append('heading read as "%s"' % heading)
-        (us, us_sure), (them, them_sure) = read_digit(frame, DIGIT_LEFT, scale), read_digit(frame, DIGIT_RIGHT, scale)
-        winner, loser, loser_sure = (us, them, them_sure) if result == 'victory' else (them, us, us_sure)
-        if winner != 6:
-            why.append("the winner's score didn't read as 6")
-        if loser is None or loser > 5:
-            why.append("the losing score couldn't be read")
-            loser = None
-        elif not loser_sure:
-            why.append('the losing score (%d) was hard to read' % loser)
-        us, them = (6, loser) if result == 'victory' else (loser, 6)
-        name = map_before(maps, first, games[number - 2][1] if number > 1 else 0)
-        if not name:
-            why.append('map not found in the lobby')
-        elif known_maps() and name not in known_maps():
-            why.append('map read as "%s", which is not in the map list' % name)
-        players = read_table(frame)
-        if not table_whole(players):
-            # A covered table reads as junk (a 164-kill game): give no bonuses from it at all.
-            why.append("the player table couldn't be read, so no bonuses were taken from it")
-            players = {'us': [], 'them': []}
-        file = 'game-%d.png' % number
-        if not cv2.imwrite(str(Path(folder) / file), frame, [cv2.IMWRITE_PNG_COMPRESSION, 6]):
-            raise RuntimeError('could not save ' + file)
-        found.append({'offset': round(at, 2), 'result': result, 'us': us, 'them': them, 'map': name,
-                      'review': bool(why), 'why': '; '.join(why) or None, 'file': file, 'players': players})
+        game = read_locally(frame, result, scale, whole, map_before(maps, first, games[number - 2][1] if number > 1 else 0))
+        found.append(save_game(folder, number, at, frame, game))
     return found
+
+
+def save_game(folder, number, at, frame, game):
+    """Writes the game's frame as a lossless PNG, untouched, and gives the game as the bot gets it."""
+    file = 'game-%d.png' % number
+    if not cv2.imwrite(str(Path(folder) / file), frame, [cv2.IMWRITE_PNG_COMPRESSION, 6]):
+        raise RuntimeError('could not save ' + file)
+    why = game.pop('why')
+    return {'offset': round(at, 2), **game, 'review': bool(why), 'why': '; '.join(why) or None, 'file': file}
+
+
+FIND_BATCH = 40       # small frames a find request
+FIND_PARALLEL = 4     # find requests at once
+FIND_SIZE = (768, 432)
+PICK_FRAMES = 12      # full resolution frames the model picks a game's screenshot from
+
+
+def scan_with_vision(video, folder, progress, duration):
+    """scan(), with the OpenAI model finding the scoreboards, picking each one's frame and reading it."""
+    from concurrent.futures import ThreadPoolExecutor
+    progress('Pass 1: cutting the VOD into frames')
+    keyframes = [(at, vision.small(frame)) for at, frame in _decode(video, FIND_SIZE, keyframes=True, colour=True)]
+    batches = [keyframes[start:start + FIND_BATCH] for start in range(0, len(keyframes), FIND_BATCH)]
+    marks, done = [], [0]
+
+    def find(batch):
+        found = [(batch[index][0], kind) for index, kind in vision.find([part for _, part in batch])]
+        done[0] += 1
+        progress('Pass 1: %s is looking for scoreboards, %d%%' % (vision.FIND_MODEL, 100 * done[0] // len(batches)))
+        return found
+
+    with ThreadPoolExecutor(FIND_PARALLEL) as pool:
+        for found in pool.map(find, batches):
+            marks += found
+    marks.sort()
+    games = group([(at, kind) for at, kind in marks if kind != 'lobby'])
+    lobbies = [at for at, kind in marks if kind == 'lobby']
+    native = _native(video)
+    known = known_maps()
+    found = []
+    for number, (first, last, result) in enumerate(games, 1):
+        progress('Pass 2: game %d of %d, %s is picking and reading its scoreboard' % (number, len(games), vision.MODEL))
+        # Frames from the first keyframe it was seen on to just after the last, spread evenly.
+        start, end = max(0.0, first - 0.5), min(duration, last + 2.0)
+        step = max(0.25, (end - start) / PICK_FRAMES)
+        frames, next_at = [], start
+        for at, frame in _decode(video, native, start=start, length=end - start, colour=True):
+            if at >= next_at and len(frames) < PICK_FRAMES:
+                frames.append((at, frame.copy()))
+                next_at = at + step
+        if not frames:
+            continue
+        previous_end = games[number - 2][1] if number > 1 else 0
+        lobby_at = next((at for at in reversed(lobbies) if previous_end < at < first), None)
+        lobby = next((frame for _, frame in _decode(video, native, start=lobby_at, length=0.05, colour=True)), None) \
+            if lobby_at is not None else None
+        try:
+            seen = vision.read([frame for _, frame in frames], lobby, known)
+        except Exception as error:
+            at, frame = frames[len(frames) // 2]
+            found.append(save_game(folder, number, at, frame, {
+                'result': result, 'us': None, 'them': None, 'map': None, 'players': {'us': [], 'them': []},
+                'reader': vision.MODEL, 'why': ['%s could not read it (%s)' % (vision.MODEL, error)]}))
+            continue
+        at, frame = frames[seen['pick'] if seen['pick'] is not None else len(frames) // 2]
+        found.append(save_game(folder, number, at, frame, checked(seen, result, known, lobby is not None)))
+    return found
+
+
+def checked(seen, found_as, known, had_lobby):
+    """The model's reading as a game, with anything doubtful flagged for a leader: something over the scoreboard, a
+    score that can't be final, a map not in the list, a number it couldn't see or that's impossible."""
+    why = []
+    if seen['pick'] is None or seen['covered']:
+        why.append('%s says something covers the scoreboard in every frame%s' % (vision.MODEL, ': ' + seen['notes'] if seen['notes'] else ''))
+    result = seen['result'] or found_as
+    if seen['result'] and seen['result'] != found_as:
+        why.append('%s first saw a %s, then read %s' % (vision.MODEL, found_as.upper(), seen['result'].upper()))
+    us, them = seen['us'], seen['them']
+    if not final_score(result, us, them):
+        why.append('the score read as %s-%s, which is not a final score' % ('?' if us is None else us, '?' if them is None else them))
+    name = seen['map']
+    if name and known and name not in known:
+        name = known_map(name)
+        if name not in known:
+            why.append('map read as "%s", which is not in the map list' % name)
+    if not name:
+        why.append('map not found in the lobby' if not had_lobby else "the lobby's map card couldn't be read")
+    players = {side: [{**row, 'sure': None not in (row['kills'], row['plants'], row['defuses'])} for row in seen['players'][side]]
+               for side in ('us', 'them')}
+    if seen['pick'] is None or seen['covered'] or not table_whole(
+            {side: [{**row, 'kills': row['kills'] or 0} for row in rows] for side, rows in players.items()}):
+        why.append("the player table couldn't be read, so no bonuses were taken from it")
+        players = {'us': [], 'them': []}
+    elif any(not row['sure'] for rows in players.values() for row in rows):
+        why.append('some of the player table was unreadable')
+    if seen['notes'] and seen['pick'] is not None and not seen['covered']:
+        why.append(vision.MODEL + ': ' + seen['notes'])
+    return {'result': result, 'us': us, 'them': them, 'map': name, 'players': players, 'reader': vision.MODEL, 'why': why}
+
+
+def final_score(result, us, them):
+    """True when a final score is possible: the winner on 6, the loser on 0 to 5."""
+    winner, loser = (us, them) if result == 'victory' else (them, us)
+    return winner == 6 and isinstance(loser, int) and 0 <= loser <= 5
+
+
+def read_locally(frame, result, scale, whole, name):
+    """The detector's own reading of a final scoreboard frame: {result, us, them, map, players, reader, why}. name is
+    the map from the lobby readings, or None."""
+    why = [] if whole else ['the scoreboard looked covered (a menu or overlay?) in every frame']
+    heading = read_heading(frame, result, scale)
+    if heading not in ('VICTORY', 'DEFEAT'):
+        why.append('heading read as "%s"' % heading)
+    (us, us_sure), (them, them_sure) = read_digit(frame, DIGIT_LEFT, scale), read_digit(frame, DIGIT_RIGHT, scale)
+    winner, loser, loser_sure = (us, them, them_sure) if result == 'victory' else (them, us, us_sure)
+    if winner != 6:
+        why.append("the winner's score didn't read as 6")
+    if loser is None or loser > 5:
+        why.append("the losing score couldn't be read")
+        loser = None
+    elif not loser_sure:
+        why.append('the losing score (%d) was hard to read' % loser)
+    us, them = (6, loser) if result == 'victory' else (loser, 6)
+    if not name:
+        why.append('map not found in the lobby')
+    elif known_maps() and name not in known_maps():
+        why.append('map read as "%s", which is not in the map list' % name)
+    players = read_table(frame)
+    if not table_whole(players):
+        # A covered table reads as junk (a 164-kill game): give no bonuses from it at all.
+        why.append("the player table couldn't be read, so no bonuses were taken from it")
+        players = {'us': [], 'them': []}
+    return {'result': result, 'us': us, 'them': them, 'map': name, 'players': players, 'reader': 'detector', 'why': why}

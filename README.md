@@ -134,8 +134,9 @@ To set it up, register an application at the [Twitch developer console](https://
 ## Scoreboard screenshots
 
 Clan battles need the final scoreboard of every game as proof. The bot finds them in the VOD of the stream. A
-scoreboard worker on a GPU machine does the scan; see [worker/README.md](worker/README.md). It's ordinary code, with
-no AI service and nothing paid per scan. Only servers the bot's owner allows get it (`SCOREBOARD_GUILDS`), because
+scoreboard worker on a GPU machine does the scan; see [worker/README.md](worker/README.md). With an OpenAI key it
+has OpenAI's vision model (`gpt-6.3-astra` by default) find each final scoreboard, pick its clearest frame and read
+it, at a few dollars a series; without one it uses its own templates and OCR, for free. Only servers the bot's owner allows get it (`SCOREBOARD_GUILDS`), because
 the worker is the owner's machine.
 
 **How it works**

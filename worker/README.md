@@ -1,11 +1,27 @@
 # Scoreboard worker
 
 This worker finds the final Search and Destroy scoreboards in a Twitch VOD and keeps a lossless PNG of each. The bot
-(`scoreboards.mjs`) sends it jobs over the LAN and posts the results. It is ordinary code: no AI service is called
-and nothing is paid per scan.
+(`scoreboards.mjs`) sends it jobs over the LAN and posts the results.
+
+There are two readers:
+
+- **OpenAI (`vision.py`), when `OPENAI_API_KEY` is set.** The API takes images, not video, so the worker cuts the VOD
+  into frames. The model finds the final scoreboards and lobby map cards among the keyframes (one each 2 seconds,
+  sent small, in batches). Then, for each game, it picks the clearest of about a dozen full resolution frames with
+  nothing over the scoreboard, and reads the score, the player table and the map. Its pick is saved untouched.
+- **The template detector (`detect.py`), without a key.** Ordinary code, free: templates for the screens and digits,
+  Tesseract OCR for names and maps.
+
+Either way, anything doubtful (something over the scoreboard, a score that can't be final, a map not in the list,
+an unreadable or impossible number) is posted with a ⚠️ for a leader, and an impossible table gives no bonuses.
+
+**OpenAI cost**, by OpenAI's prices at the time of writing: a 70-minute VOD is about 2,100 keyframes. Finding with
+`gpt-6.3-astra` is about 380,000 tokens (about $3); picking and reading four games about 130,000 (about $1). Set
+`OPENAI_FIND_MODEL=gpt-6-luna` to find with the cheapest model: about 4 cents, so about $1 a series.
 
 - `server.py`: the HTTP API and the job queue. Jobs are kept on disk, so a restart picks up where it was.
-- `detect.py`: the two-pass detector. Its docstring says how it works.
+- `vision.py`: the OpenAI reader. Its docstring says how it works.
+- `detect.py`: frame cutting for the OpenAI reader, and the two-pass template detector. Its docstring says how that works.
 - `templates/`: crops of the game's interface (the SEARCH AND DESTROY box, the VICTORY and DEFEAT headings, the
   lobby's mode line) and the score digits 0 to 6, all at 1280x720, and `table_digits.npz`, the player table's digits
   from real scoreboards at 1440p and 1080p.
@@ -23,6 +39,10 @@ and nothing is paid per scan.
   SCOREBOARD_SECRET=<64 hex characters>
   SCOREBOARD_BIND=0.0.0.0:8765
   SCRATCH=/scratch
+  # Optional: an OpenAI key turns on the OpenAI reader. The models default to gpt-6.3-astra.
+  OPENAI_API_KEY=<an OpenAI API key>
+  OPENAI_MODEL=gpt-6.3-astra
+  OPENAI_FIND_MODEL=gpt-6.3-astra
   ```
 
   The secret is the only thing protecting the port. The bot sends it as `SCOREBOARD_WORKER_SECRET`.
@@ -30,7 +50,7 @@ and nothing is paid per scan.
 ## Installing or updating
 
 ```
-scp server.py detect.py scoreboard@<worker>:/opt/scoreboard-worker/app/
+scp server.py detect.py vision.py scoreboard@<worker>:/opt/scoreboard-worker/app/
 scp maps.txt scoreboard@<worker>:/opt/scoreboard-worker/app/
 scp templates/*.png templates/*.npz scoreboard@<worker>:/opt/scoreboard-worker/app/templates/
 ssh scoreboard@<worker> sudo systemctl restart scoreboard-worker

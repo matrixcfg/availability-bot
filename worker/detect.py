@@ -513,7 +513,7 @@ def scan_with_vision(video, folder, progress, duration):
     def find(batch):
         found = [(batch[index][0], kind) for index, kind in vision.find([part for _, part in batch])]
         done[0] += 1
-        progress('Pass 1: %s is looking for scoreboards, %d%%' % (vision.FIND_MODEL, 100 * done[0] // len(batches)))
+        progress('Pass 1: looking for scoreboards, %d%%' % (100 * done[0] // len(batches)))
         return found
 
     with ThreadPoolExecutor(FIND_PARALLEL) as pool:
@@ -526,7 +526,7 @@ def scan_with_vision(video, folder, progress, duration):
     known = known_maps()
     found = []
     for number, (first, last, result) in enumerate(games, 1):
-        progress('Pass 2: game %d of %d, %s is picking and reading its scoreboard' % (number, len(games), vision.MODEL))
+        progress('Pass 2: game %d of %d, picking and reading its scoreboard' % (number, len(games)))
         # Frames from the first keyframe it was seen on to just after the last, spread evenly.
         start, end = max(0.0, first - 0.5), min(duration, last + 2.0)
         step = max(0.25, (end - start) / PICK_FRAMES)
@@ -547,7 +547,7 @@ def scan_with_vision(video, folder, progress, duration):
             at, frame = frames[len(frames) // 2]
             found.append(save_game(folder, number, at, frame, {
                 'result': result, 'us': None, 'them': None, 'map': None, 'players': {'us': [], 'them': []},
-                'reader': vision.MODEL, 'why': ['%s could not read it (%s)' % (vision.MODEL, error)]}))
+                'reader': vision.MODEL, 'why': ["the scoreboard couldn't be read (%s)" % error]}))
             continue
         at, frame = frames[seen['pick'] if seen['pick'] is not None else len(frames) // 2]
         found.append(save_game(folder, number, at, frame, checked(seen, result, known, lobby is not None)))
@@ -560,10 +560,10 @@ def checked(seen, found_as, known, had_lobby):
     why = []
     if seen['pick'] is None or seen['covered']:
         # Its notes only here: otherwise they are remarks (styled names, which frame it picked), not doubts.
-        why.append('%s says something covers the scoreboard in every frame%s' % (vision.MODEL, ': ' + seen['notes'].rstrip('. ') if seen['notes'] else ''))
+        why.append('something covers the scoreboard in every frame%s' % (': ' + seen['notes'].rstrip('. ') if seen['notes'] else ''))
     result = seen['result'] or found_as
     if seen['result'] and seen['result'] != found_as:
-        why.append('%s first saw a %s, then read %s' % (vision.MODEL, found_as.upper(), seen['result'].upper()))
+        why.append('first seen as a %s, then read as %s' % (found_as.upper(), seen['result'].upper()))
     us, them = seen['us'], seen['them']
     if not final_score(result, us, them):
         why.append('the score read as %s-%s, which is not a final score' % ('?' if us is None else us, '?' if them is None else them))

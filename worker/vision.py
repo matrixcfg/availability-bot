@@ -140,7 +140,7 @@ Then read the frame you picked, exactly as shown. Never guess a number you can't
 - players.us: the left table, top to bottom: the PLAYER name exactly as written, KILLS, PLANTS, DEFUSES. Not the
   SCORE column. players.them: the right table the same way. Only rows with a player.
 - map: {maps}
-- notes: anything a person checking this should know, or ""."""
+- notes: only if something covers the scoreboard, what it is, in a few words. Otherwise ""."""
 
 _number = {'type': ['integer', 'null']}
 _player = {

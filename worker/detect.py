@@ -559,7 +559,8 @@ def checked(seen, found_as, known, had_lobby):
     score that can't be final, a map not in the list, a number it couldn't see or that's impossible."""
     why = []
     if seen['pick'] is None or seen['covered']:
-        why.append('%s says something covers the scoreboard in every frame%s' % (vision.MODEL, ': ' + seen['notes'] if seen['notes'] else ''))
+        # Its notes only here: otherwise they are remarks (styled names, which frame it picked), not doubts.
+        why.append('%s says something covers the scoreboard in every frame%s' % (vision.MODEL, ': ' + seen['notes'].rstrip('. ') if seen['notes'] else ''))
     result = seen['result'] or found_as
     if seen['result'] and seen['result'] != found_as:
         why.append('%s first saw a %s, then read %s' % (vision.MODEL, found_as.upper(), seen['result'].upper()))
@@ -581,8 +582,6 @@ def checked(seen, found_as, known, had_lobby):
         players = {'us': [], 'them': []}
     elif any(not row['sure'] for rows in players.values() for row in rows):
         why.append('some of the player table was unreadable')
-    if seen['notes'] and seen['pick'] is not None and not seen['covered']:
-        why.append(vision.MODEL + ': ' + seen['notes'])
     return {'result': result, 'us': us, 'them': them, 'map': name, 'players': players, 'reader': vision.MODEL, 'why': why}
 
 

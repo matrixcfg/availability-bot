@@ -129,3 +129,15 @@ test('a role that is unknown or looks wrong only takes off people who left', () 
   assert.deepEqual(toUnmark(reacted, here, null), { left: ['gone'], strays: [], unsure: false });
   assert.deepEqual(toUnmark(reacted, here, ['pxl']), { left: ['gone'], strays: [], unsure: true });
 });
+
+test('a week the bot stopped part way through is taken down and posted again, once its posts are 10 minutes old', () => {
+  const at = Date.UTC(2026, 11, 12, 17);
+  const id = ms => String((BigInt(ms) - 1420070400000n) << 22n);
+  const half = [{ id: id(at), mine: true, content: '## Monday 12/14', hasHours: false }, { id: id(at + 1000), mine: true, content: '## Tuesday 12/15', hasHours: false }];
+  const plan = planWeeks(half, [d('2026-12-14')], d('2026-12-07'), reference, [], at + 11 * 60000);
+  assert.deepEqual(plan.post, [d('2026-12-14')]);
+  assert.deepEqual(plan.remove.sort(), half.map(each => each.id).sort());
+  assert.deepEqual(planWeeks(half, [d('2026-12-14')], d('2026-12-07'), reference, [], at + 5 * 60000).post, []); // maybe still posting
+  const done = [...half, { id: id(at + 2000), mine: true, content: 'Availability is up for Monday 12/14 to Sunday 12/20 so put reacts in!!', hasHours: false }];
+  assert.deepEqual(planWeeks(done, [d('2026-12-14')], d('2026-12-07'), reference, [], at + 60 * 60000).post, []);
+});

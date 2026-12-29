@@ -84,7 +84,11 @@ export function nudgeDirectMessage(weekLabel, roleName, link) {
 // member's message naming the date with hour reactions, so a week posted by hand is not posted again.
 // The bot's day posts for weeks before keepFrom go, and so do its closing lines: each belongs to the day post
 // above it, and one with no day post above it is left over from an old post. Members' messages never go.
-export function planWeeks(messages, weeks, keepFrom, reference, recorded = []) {
+// A week the bot began but never finished (stopped part way: no closing line, and not recorded) counts as not up: its
+// day posts go and it is posted again, once its newest post is 10 minutes old, so one being posted now is left alone.
+// now: ms, for that age (message times come from their IDs).
+const postedAt = (id, now) => (/^\d+$/.test(id) ? Number((BigInt(id) >> 22n) + 1420070400000n) : now);
+export function planWeeks(messages, weeks, keepFrom, reference, recorded = [], now = Date.now()) {
   const key = monday => monday.toISOString().slice(0, 10);
   const recordedKeys = new Set(recorded.map(week => week.monday));
   const forget = recorded.filter(week => week.monday < key(keepFrom));
@@ -101,14 +105,28 @@ export function planWeeks(messages, weeks, keepFrom, reference, recorded = []) {
       closings.push({ id: message.id, day: above });
     }
   }
-  const isUp = day => dayPosts.some(each => each.day.getTime() === day.getTime())
+  const sameDay = (a, b) => a.getTime() === b.getTime();
+  const unfinished = new Set();
+  const halfBuilt = [];
+  for (const monday of weeks) {
+    if (recordedKeys.has(key(monday))) continue;
+    const days = weekDays(monday);
+    const mine = dayPosts.filter(each => days.some(day => sameDay(day, each.day)));
+    if (!mine.length || days.some(day => messages.some(message => isMemberDayPost(message, day)))) continue;
+    if (closings.some(each => each.day && days.some(day => sameDay(day, each.day)))) continue;
+    if (now - Math.max(...mine.map(each => postedAt(each.id, now))) < 10 * 60000) continue;
+    unfinished.add(key(monday));
+    halfBuilt.push(...mine.map(each => each.id));
+  }
+  const isUp = day => dayPosts.some(each => sameDay(each.day, day))
     || messages.some(message => isMemberDayPost(message, day));
   const remove = new Set([
     ...[...dayPosts, ...closings].filter(each => !each.day || each.day < keepFrom).map(each => each.id),
     ...forget.flatMap(week => week.messageIds),
+    ...halfBuilt,
   ]);
   return {
-    post: weeks.filter(monday => !recordedKeys.has(key(monday)) && !weekDays(monday).some(isUp)),
+    post: weeks.filter(monday => !recordedKeys.has(key(monday)) && (unfinished.has(key(monday)) || !weekDays(monday).some(isUp))),
     remove: [...remove],
     forget: forget.map(week => week.monday),
   };

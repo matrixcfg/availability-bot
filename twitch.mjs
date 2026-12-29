@@ -12,7 +12,7 @@ export function twitchApi(clientId, clientSecret, fetchImpl = fetch) {
   let token = null;
   async function newToken() {
     const body = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, grant_type: 'client_credentials' });
-    const response = await fetchImpl('https://id.twitch.tv/oauth2/token', { method: 'POST', body });
+    const response = await fetchImpl('https://id.twitch.tv/oauth2/token', { method: 'POST', body, signal: AbortSignal.timeout(30000) });
     if (!response.ok) throw new Error('Twitch refused the client ID and secret (' + response.status + '). Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.');
     token = (await response.json()).access_token;
   }
@@ -21,7 +21,7 @@ export function twitchApi(clientId, clientSecret, fetchImpl = fetch) {
     const url = 'https://api.twitch.tv/helix/' + path + '?' + extra + values.map(value => key + '=' + encodeURIComponent(value)).join('&');
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!token) await newToken();
-      const response = await fetchImpl(url, { headers: { 'Client-Id': clientId, Authorization: 'Bearer ' + token } });
+      const response = await fetchImpl(url, { headers: { 'Client-Id': clientId, Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(30000) });
       if (response.status === 401) { token = null; continue; } // expired: get a new one and try once more
       if (!response.ok) throw new Error('Twitch API ' + path + ' answered ' + response.status + '.');
       return (await response.json()).data;

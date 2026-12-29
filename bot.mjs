@@ -18,7 +18,7 @@ import { followUpText, openingText, panelText, ticketName, ticketTextLimit } fro
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
-  assignGames, backupPlan, clock, durationSeconds, streamersOf, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
+  assignGames, backupPlan, reconnected, clock, durationSeconds, streamersOf, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
   retryDelay, statusText, threadOpponent, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
 } from './scoreboards.mjs';
 import { bonusKinds, bonusLine, bonusPresets, claimable, findBonuses, total, whoIs } from './bonuses.mjs';
@@ -635,8 +635,9 @@ async function messagePlayers(channel, monday, kind, players, posts, role) {
 // Roles that belong to a bot are skipped when matching by name: in NØX the bot's own role is also called NØX.
 async function findRole(guild, setting) {
   if (!setting) return null;
-  const roles = await guild.roles.fetch();
-  const role = roles.get(setting) ?? roles.find(each => each.name === setting && !each.managed);
+  // The gateway keeps the cached roles current, so Discord is only asked when the role isn't there (a button has 3 seconds).
+  const pick = roles => roles.get(setting) ?? roles.find(each => each.name === setting && !each.managed);
+  const role = pick(guild.roles.cache) ?? pick(await guild.roles.fetch());
   if (!role) throw new Error('This server has no role matching ' + setting + '.');
   return role;
 }
@@ -877,8 +878,9 @@ async function moveGame(interaction) {
   const head = saved.head.replace(/<t:\d+:/g, '<t:' + unix + ':');
   const foot = saved.foot.split('\n')
     .map(line => line.replace(/\[Google Calendar\]\(<[^>]*>\)/, '[Google Calendar](<' + calendar + '>)')).join('\n');
-  // Saved from a fresh read, so a button press while the event was being moved is kept.
-  const current = store.lineup(thread.id) ?? saved;
+  // Saved from a fresh read, so a button press while the event was being moved is kept. Cancelled meanwhile: left so.
+  const current = store.lineup(thread.id);
+  if (!current) return interaction.editReply('The game was cancelled while it was being moved, so it stays cancelled.');
   const updated = { ...current, head, foot, watch: current.watch && { seen: current.watch.seen, flagged: [] } };
   store.saveLineup(thread.id, updated);
   store.add(thread.id, when.start.getTime() + unfollowAfter);
@@ -897,9 +899,20 @@ async function moveGame(interaction) {
     allowedMentions: { parse: [], users: updated.quiet ? [] : players },
   });
   await interaction.editReply('Moved to <t:' + unix + ':F>.' + (event ? '' : ' (Its Discord event was not found, so only the post changed.)'));
-  // Last, and not waited for: Discord allows few renames, and a held one should not hold up the rest.
-  thread.setName(retitle(thread.name, { ...when, zone: zoneLabel(zoneOf(thread.guild), when.start) }))
-    .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
+  rename(thread, retitle(titleOf(thread), { ...when, zone: zoneLabel(zoneOf(thread.guild), when.start) }));
+}
+
+// A post's title as it will be once any rename still held by Discord's limit (about 2 per 10 minutes) goes through,
+// so a move and then an opponent change both stick, whichever order Discord lets them through.
+const pendingNames = new Map(); // thread ID -> the name last asked for
+const titleOf = thread => pendingNames.get(thread.id) ?? thread.name;
+function rename(thread, name) {
+  const was = titleOf(thread);
+  pendingNames.set(thread.id, name);
+  // Not waited for: a held rename should not hold up the rest.
+  thread.setName(name)
+    .catch(error => console.error('Could not rename "' + was + '":', error.message))
+    .finally(() => { if (pendingNames.get(thread.id) === name) pendingNames.delete(thread.id); });
 }
 
 // /lineup opponent: the other team changes in the post's title, its event and its calendar links.
@@ -910,10 +923,9 @@ async function changeOpponent(interaction) {
   if (!saved) return reply('This only works in a lineup post made by /game.');
   const team = interaction.options.getString('team', true).trim().replace(/\s+/g, ' ');
   if (!team) return reply('Give the other team, e.g. `5*`.');
-  const title = withOpponent(thread.name, team);
-  if (title === thread.name) return reply(/\bvs\b/i.test(thread.name) ? 'The other team is **' + team + '** already.' : 'This post has no "vs" in its title to change.');
+  const title = withOpponent(titleOf(thread), team);
+  if (title === titleOf(thread)) return reply(/\bvs\b/i.test(titleOf(thread)) ? 'The other team is **' + team + '** already.' : 'This post has no "vs" in its title to change.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const was = thread.name;
   const eventId = /events\/\d+\/(\d+)/.exec(saved.foot)?.[1];
   let event = eventId ? await thread.guild.scheduledEvents.fetch(eventId).catch(() => null) : null;
   if (event) {
@@ -928,7 +940,8 @@ async function changeOpponent(interaction) {
     location: event?.entityMetadata?.location ?? '',
   };
   const calendar = googleCalendarUrl(game);
-  const current = store.lineup(thread.id) ?? saved;
+  const current = store.lineup(thread.id);
+  if (!current) return interaction.editReply('The game was cancelled meanwhile, so it was left as it is.');
   const updated = { ...current, foot: current.foot.split('\n')
     .map(line => line.replace(/\[Google Calendar\]\(<[^>]*>\)/, '[Google Calendar](<' + calendar + '>)')).join('\n') };
   store.saveLineup(thread.id, updated);
@@ -941,8 +954,7 @@ async function changeOpponent(interaction) {
     ...(hasFile ? { attachments: [], files: [new AttachmentBuilder(Buffer.from(icsEvent({ ...game, uid: (eventId ?? thread.id) + '@availability-bot' })), { name: 'add-to-calendar.ics' })] } : {}),
   });
   await interaction.editReply('The other team is now **' + team + '**.' + (event ? '' : ' (Its Discord event was not found, so only the post changed.)'));
-  // Last, and not waited for: Discord allows few renames, and a held one should not hold up the rest.
-  thread.setName(title).catch(error => console.error('Could not rename "' + was + '":', error.message));
+  rename(thread, title);
 }
 
 // /lineup cancel: the event goes, the post says so and loses its buttons, and the lineup stops changing.
@@ -971,31 +983,45 @@ async function cancelGame(interaction) {
     allowedMentions: { parse: [], users: saved.quiet ? [] : players },
   });
   await interaction.editReply('Cancelled' + (eventId ? ', and its Discord event is deleted.' : '.'));
-  if (!thread.name.startsWith('[CANCELLED]')) {
-    thread.setName(('[CANCELLED] ' + thread.name).slice(0, 100))
-      .catch(error => console.error('Could not rename "' + thread.name + '":', error.message));
-  }
+  if (!titleOf(thread).startsWith('[CANCELLED]')) rename(thread, ('[CANCELLED] ' + titleOf(thread)).slice(0, 100));
+}
+
+// A reply only the member sees, whether or not the interaction was deferred first.
+const answer = (interaction, options) => (interaction.deferred || interaction.replied
+  ? interaction.editReply(options) : interaction.reply({ ...options, flags: MessageFlags.Ephemeral }));
+
+// Redraws a lineup post from the saved lineup as it is when the edit goes, one edit at a time per post, so a quick run
+// of changes always ends showing the latest.
+const redraws = new Map(); // thread ID -> the redraw under way
+function redrawLineup(thread) {
+  const next = (redraws.get(thread.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const saved = store.lineup(thread.id);
+    if (!saved) return; // cancelled or cleared meanwhile: that left the post as it should be
+    const starter = await thread.messages.fetch(thread.id);
+    await starter.edit({ ...lineupMessage(saved), allowedMentions: { parse: [] } });
+  });
+  redraws.set(thread.id, next);
+  next.finally(() => { if (redraws.get(thread.id) === next) redraws.delete(thread.id); }).catch(() => {});
+  return next;
 }
 
 async function changeLineup(interaction, change) {
   const thread = interaction.channel;
   const saved = thread?.isThread() ? store.lineup(thread.id) : null;
-  if (!saved) {
-    return interaction.reply({ content: 'This only works in a lineup post made by /game.', flags: MessageFlags.Ephemeral });
-  }
+  if (!saved) return answer(interaction, { content: 'This only works in a lineup post made by /game.' });
   let result;
   try {
     result = change(saved);
   } catch (error) {
-    return interaction.reply({ content: error.message, flags: MessageFlags.Ephemeral });
+    return answer(interaction, { content: error.message, allowedMentions: { parse: [] } });
   }
   const updated = { ...saved, ...result.lineup };
   store.saveLineup(thread.id, updated); // saved before any await, so two quick taps cannot both take the same spot
   store.addHistory(thread.id, Date.now(), result.note + (interaction.isButton() ? ' *(button)*' : ' *(by <@' + interaction.user.id + '> with /lineup)*'));
-  const starter = await thread.messages.fetch(thread.id);
-  await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
   // Only the member who pressed the button or ran the command sees what changed; the post itself shows everyone.
-  await interaction.reply({ content: result.note, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  // Answered before the post is redrawn: with several taps at once, the redraws queue and Discord waits only 3 seconds.
+  await answer(interaction, { content: result.note, allowedMentions: { parse: [] } }).catch(error => console.error('Could not answer a lineup change:', error.message));
+  await redrawLineup(thread);
   // Anyone else the change puts in (added by a leader, or a sub moving up) is told by direct message instead of a
   // ping in the thread. Not on a test post. A member with direct messages turned off is skipped.
   if (updated.quiet) return;
@@ -1041,9 +1067,10 @@ const gameStart = saved => Number(/<t:(\d+):F>/.exec(saved?.head ?? '')?.[1]) * 
 async function lineupButton(interaction) {
   const id = interaction.user.id;
   if (interaction.customId === 'lineup:history') return lineupHistory(interaction);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral }); // the role check below asks Discord
   if (interaction.customId === 'lineup:take' || interaction.customId === 'lineup:sub') {
     const problem = await notOnTeam(interaction.channel, id);
-    if (problem) return interaction.reply({ content: problem.replace('<@' + id + '> does', 'You do').replace('<@' + id + '> is', 'You are'), flags: MessageFlags.Ephemeral });
+    if (problem) return answer(interaction, { content: problem.replace('<@' + id + '> does', 'You do').replace('<@' + id + '> is', 'You are') });
   }
   if (interaction.customId === 'lineup:take') return changeLineup(interaction, lineup => addPlayer(lineup, id));
   if (interaction.customId === 'lineup:sub') return changeLineup(interaction, lineup => addSub(lineup, id));
@@ -1083,9 +1110,10 @@ async function lineup(interaction) {
   for (const name of sub === 'swap' ? ['out', 'in'] : ['player']) {
     if (player(name).bot) return interaction.reply({ content: 'Bots cannot be in a lineup.', flags: MessageFlags.Ephemeral });
   }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral }); // the role check below asks Discord
   const joining = { add: 'player', sub: 'player', swap: 'in' }[sub]; // taking someone out never needs the role
   const problem = joining && await notOnTeam(interaction.channel, player(joining).id);
-  if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  if (problem) return answer(interaction, { content: problem, allowedMentions: { parse: [] } });
   if (sub === 'add') return changeLineup(interaction, saved => addPlayer(saved, player('player').id));
   if (sub === 'sub') return changeLineup(interaction, saved => addSub(saved, player('player').id));
   if (sub === 'remove') return changeLineup(interaction, saved => removePlayer(saved, player('player').id));
@@ -1327,21 +1355,29 @@ async function takeOut(thread, change) {
   const updated = { ...saved, ...result.lineup };
   store.saveLineup(thread.id, updated);
   store.addHistory(thread.id, Date.now(), result.note + ' *(automatic)*');
-  const starter = await thread.messages.fetch(thread.id);
-  await starter.edit({ ...lineupMessage(updated), allowedMentions: { parse: [] } });
+  await redrawLineup(thread);
   await thread.send({ content: result.note, allowedMentions: { parse: [], users: updated.quiet ? [] : result.ping } });
   console.log('Lineup ' + thread.name + ': ' + result.note.replace(/<@\d+>/g, 'someone'));
+  // A sub moved up is told by direct message too, as with a change by a button or /lineup. Not on a test post.
+  if (updated.quiet) return;
+  const content = lineupDirectMessage(result.note, thread.name, thread.url);
+  for (const id of result.ping) {
+    await client.users.send(id, { content }).catch(error => {
+      if (error.code !== 50007) console.error('Could not message ' + id + ' about a lineup change:', error.message);
+    });
+  }
 }
 
 // Reposts each lineup in its thread an hour before the game and again 10 minutes before (the check runs every 20
 // seconds), so it does not have to be found above the chat. Pings the players and subs and messages each of them
 // directly, except on a test post. A member with direct messages turned off is skipped.
+const reminderFailed = new Map(); // thread ID -> when its reminder last failed: tried again 5 minutes later, not every run
 async function remindLineups() {
   for (const threadId of store.liveLineups()) {
     const saved = store.lineup(threadId);
     const start = gameStart(saved);
     const due = dueReminder(saved, start, Date.now());
-    if (!due) continue;
+    if (!due || Date.now() - (reminderFailed.get(threadId) ?? 0) < 5 * 60000) continue;
     try {
       const thread = await client.channels.fetch(threadId);
       const players = [...saved.spots, ...saved.subs].filter(Boolean);
@@ -1350,8 +1386,11 @@ async function remindLineups() {
         content: '⏰ **Game starts <t:' + unix + ':R>** (<t:' + unix + ':t>). The lineup:\n\n' + renderLineup(saved),
         allowedMentions: { parse: [], users: saved.quiet ? [] : players },
       });
-      // Saved before the messages go, so a restart part way through doesn't send the post twice.
-      store.saveLineup(threadId, { ...store.lineup(threadId), ...(due === 'hour' ? { remindedHour: start } : { reminded: start }) });
+      // Saved before the messages go, so a restart part way through doesn't send the post twice. Cancelled meanwhile:
+      // nothing to save, and no messages.
+      const current = store.lineup(threadId);
+      if (!current) continue;
+      store.saveLineup(threadId, { ...current, ...(due === 'hour' ? { remindedHour: start } : { reminded: start }) });
       let closed = 0;
       if (!saved.quiet) {
         for (const id of players) {
@@ -1366,6 +1405,7 @@ async function remindLineups() {
         + (saved.quiet ? '.' : ', messaged ' + (players.length - closed) + ' of ' + players.length + ' players directly.'));
     } catch (error) {
       if (gone.has(error.code)) continue; // the post was deleted: the follower check drops it
+      reminderFailed.set(threadId, Date.now());
       console.error('Could not repost lineup ' + threadId + ':', error.message);
     }
   }
@@ -1546,10 +1586,17 @@ async function updateLive() {
   const ids = [...new Set([...store.allStreamers(), ...scoreboardStreamers().map(({ streamer }) => streamer.userId)])];
   if (!ids.length) return;
   const streams = [];
-  for (let at = 0; at < ids.length; at += 100) streams.push(...await twitch.streams(ids.slice(at, at + 100)));
+  let streamsError = null;
+  try {
+    for (let at = 0; at < ids.length; at += 100) streams.push(...await twitch.streams(ids.slice(at, at + 100)));
+  } catch (error) {
+    streamsError = error;
+  }
   const now = Date.now();
-  await watchGameStreams(streams, now).catch(error => console.error('Scoreboard stream check failed:', error));
+  // Scans under way keep going while Twitch's live list can't be read; only what depends on it waits.
+  if (!streamsError) await watchGameStreams(streams, now).catch(error => console.error('Scoreboard stream check failed:', error));
   await runScans(now).catch(error => console.error('Scoreboard scans failed:', error));
+  if (streamsError) throw streamsError;
   for (const { guildId, config } of store.configs()) {
     if (!config.twitch?.channel || !client.guilds.cache.has(guildId)) continue;
     await updateServerLive(guildId, config.twitch, streams, now).then(() => liveProblems.delete(guildId), error => {
@@ -1735,6 +1782,9 @@ async function scanStep(scan, now) {
     scan = store.scan(scan.id);
   }
   if (scan.state === 'waiting') {
+    if (reconnected(scan, store.activeScans().filter(other => other.guildId === scan.guildId))) {
+      return store.updateScan(scan.id, { nextAt: now + vodPoll });
+    }
     const video = (await twitch.archives(scan.userId)).find(each => each.stream_id === scan.streamId);
     if (!video) {
       if (now - scan.offlineSince < vodWait) return store.updateScan(scan.id, { nextAt: now + vodPoll });
@@ -1755,10 +1805,13 @@ async function scanStep(scan, now) {
     const jobId = await scanner.submit(scan.videoId, videoUrl(scan.videoId));
     store.updateScan(scan.id, { jobId, state: 'running', nextAt: now + 60000 });
     console.log('Scoreboards: scan #' + scan.id + ' sent to the worker (VOD ' + scan.videoId + ').');
-    return showProgress(store.scan(scan.id));
+    return progressNote(store.scan(scan.id));
   }
   const job = await scanner.job(scan.jobId);
-  if (!job) return store.updateScan(scan.id, { state: 'queued', jobId: null, nextAt: 0 }); // the worker lost it: send again
+  if (!job) { // the worker lost it: send again, counted as a try so it can't go round forever
+    store.updateScan(scan.id, { state: 'queued', jobId: null });
+    throw new Error('the scanner lost the job');
+  }
   if (job.state === 'failed') {
     await scanner.remove(scan.jobId).catch(() => {});
     store.updateScan(scan.id, { state: 'queued', jobId: null });
@@ -1766,7 +1819,7 @@ async function scanStep(scan, now) {
   }
   if (job.state !== 'done') {
     store.updateScan(scan.id, { nextAt: now + 60000 });
-    return showProgress(scan, job);
+    return progressNote(scan, job);
   }
   // From the first message on, a failure is not tried again: that would post the results a second time.
   await checkResultsChannels(scan);
@@ -1783,9 +1836,17 @@ async function scanStep(scan, now) {
   store.updateScan(scan.id, { state: 'done', error: null, jobId: null,
     links: scan.links.map(link => (postedTo.has(link.threadId) ? { ...link, posted: true } : link)) });
   console.log('Scoreboards: scan #' + scan.id + ' done, ' + (job.games?.length ?? 0) + ' games.');
-  await showProgress(store.scan(scan.id));
+  await progressNote(store.scan(scan.id));
   await scanner.remove(scan.jobId).catch(error => console.error('Could not clear scoreboard job ' + scan.jobId + ':', error.message));
 }
+
+// showProgress for a scan under way: a progress message that can't be shown (a Discord hiccup, a missing permission)
+// never counts against the scan itself. Logged once per scan until it works again.
+const progressFailing = new Set();
+const progressNote = (scan, job = null) => showProgress(scan, job).then(() => progressFailing.delete(scan.id), error => {
+  if (!progressFailing.has(scan.id)) console.error('Could not show scoreboard scan #' + scan.id + "'s progress:", error.message);
+  progressFailing.add(scan.id);
+});
 
 // The scan's one progress message: in its game's lineup post, or for a VOD given alone, the results channel.
 async function showProgress(scan, job = null) {
@@ -1910,7 +1971,8 @@ async function postResults(scan, job) {
       for (const [index, game] of games.entries()) {
         const file = game.file ? files.get(game.file) : null;
         const fits = file && file.length <= limit;
-        const note = file && !fits ? '\n*(The screenshot is ' + (file.length / 1048576).toFixed(1) + ' MB, more than this server takes in one message.)*' : '';
+        const note = file && !fits ? '\n*(The screenshot is ' + (file.length / 1048576).toFixed(1) + ' MB, more than this server takes in one message.)*'
+          : game.file && !file ? '\n*(The screenshot could not be fetched from the scanner.)*' : '';
         await channel.send({
           content: (gameText(game, index + 1, scan.videoId) + note
             + (found.maps[index].length ? '\n' + found.maps[index].map(line).join('\n') : '')).slice(0, 2000),
@@ -2092,17 +2154,19 @@ async function scoreboards(interaction) {
     checkLive().catch(() => {});
     return reply('Scan #' + id + ' is queued. Its progress shows in ' + (thread ? '<#' + thread.id + '>' : 'the results channel') + '.');
   }
+  // After any scan step under way, so this change isn't overwritten by it; from here, nothing awaits before the change.
+  await checkingLive?.catch(() => {});
   const scan = own(interaction.options.getInteger('scan', true));
   if (!scan) return reply('There is no scan with that number here. `/scoreboards status` lists them.');
   if (sub === 'cancel') {
-    if (!['live', 'waiting', 'queued', 'running'].includes(scan.state)) return reply('Scan #' + scan.id + ' is not running.');
-    if (scan.jobId) await scanner.remove(scan.jobId).catch(error => console.error('Could not stop scoreboard job:', error.message));
+    if (!['live', 'waiting', 'standby', 'queued', 'running'].includes(scan.state)) return reply('Scan #' + scan.id + ' is not running.');
     store.updateScan(scan.id, { state: 'cancelled', jobId: null });
+    if (scan.jobId) await scanner.remove(scan.jobId).catch(error => console.error('Could not stop scoreboard job:', error.message));
     await showProgress(store.scan(scan.id)).catch(() => {});
     return reply('Scan #' + scan.id + ' cancelled.');
   }
   // retry
-  if (['live', 'waiting', 'queued', 'running'].includes(scan.state)) return reply('Scan #' + scan.id + ' is still going.');
+  if (['live', 'waiting', 'standby', 'queued', 'running', 'posting'].includes(scan.state)) return reply('Scan #' + scan.id + ' is still going.');
   if (!scan.videoId && !scan.streamId) return reply('Scan #' + scan.id + ' has no VOD to scan.');
   if (!scan.videoId && !scan.links.length) return reply('Scan #' + scan.id + "'s stream wasn't for a game. Scan its VOD with `/scoreboards scan` and give the game.");
   store.updateScan(scan.id, scan.videoId
@@ -2542,7 +2606,20 @@ client.once(Events.ClientReady, async ready => {
       if (client.guilds.cache.has(guildId)) refreshPlayerPanel(guildId).catch(error => console.error('Could not redraw the player info list:', error.message));
     }
     addHistoryButtons().catch(error => console.error('Adding History buttons failed:', error));
+    // A run still going when the next is due is not overlapped: the next one starts 5 minutes after it.
+    let checking = false;
     const check = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        await checks();
+      } catch (error) {
+        console.error('Check failed:', error);
+      } finally {
+        checking = false;
+      }
+    };
+    const checks = async () => {
       store.dropOldHistory(Date.now() - 30 * 24 * hour);
       store.dropOldScans(Date.now() - 30 * 24 * hour);
       await sweep().catch(error => console.error('Follower check failed:', error));
@@ -2589,5 +2666,16 @@ client.once(Events.ClientReady, async ready => {
     process.exitCode = 1;
   }
 });
+
+// A failure nothing caught is logged rather than ending the bot, so one bad reply can't stop the checks and reminders.
+process.on('unhandledRejection', error => console.error('Unhandled failure:', error));
+process.on('uncaughtException', error => console.error('Unexpected error:', error));
+// Docker stops the bot with SIGTERM; as process 1, Node ignores it unless told, and is killed 10 seconds later.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    console.log('Stopping (' + signal + ').');
+    client.destroy().finally(() => process.exit(0));
+  });
+}
 
 await client.login(DISCORD_TOKEN);

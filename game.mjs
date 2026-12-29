@@ -21,7 +21,7 @@ export function parseTime(text) {
   if (suffix && (hour === 0 || hour > 12)) return null;
   if (suffix === 'p') hour = hour === 12 ? 12 : hour + 12;
   else if (suffix === 'a') hour = hour === 12 ? 0 : hour;
-  else if (hour === 12) hour = 0;
+  else if (hour === 12 || hour === 0) hour = 0; // 00:30 is half past midnight, as 12:30 is
   else if (hour < 12) hour += 12;
   return hour * 60 + minute;
 }

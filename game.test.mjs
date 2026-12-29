@@ -23,6 +23,8 @@ test('times are read the way the schedule writes them', () => {
   assert.equal(hhmm('10am'), '10:00');
   assert.equal(hhmm('12pm'), '12:00');
   for (const bad of ['', 'tonight', '25:00', '9:75pm', '13pm', '0am']) assert.equal(parseTime(bad), null, bad);
+  assert.equal(hhmm('00:30'), '0:30');
+  assert.equal(hhmm('0'), '0:00');
 });
 
 test('a start time maps to the availability reaction for its hour', () => {

@@ -81,14 +81,24 @@ export const streamersOf = scoreboards => scoreboards?.streamers ?? (scoreboards
 // backups. scan: one whose VOD is ready; others: the server's other scans. Returns { links, wait }: its games that no
 // scan has posted results for yet (none left: it has nothing to do), and whether another scan of one of them is under
 // way, so this one waits. A scan that fails or finds no scoreboards marks nothing posted, so a backup then goes ahead.
+// The same streamer's other stream is not a backup: it is the rest of the game after a drop and reconnect, so what it
+// posted doesn't stop this one.
+const sameStreamer = (a, b) => Boolean(a.userId) && a.userId === b.userId;
 export function backupPlan(scan, others) {
   const shares = other => other.id !== scan.id && other.links.some(link => scan.links.some(mine => mine.threadId === link.threadId));
-  const posted = new Set(others.filter(other => other.id !== scan.id && other.state === 'done')
+  const posted = new Set(others.filter(other => other.id !== scan.id && other.state === 'done' && !sameStreamer(other, scan))
     .flatMap(other => other.links.filter(link => link.posted).map(link => link.threadId)));
   const links = scan.links.filter(link => !posted.has(link.threadId));
   const wait = links.length > 0 && others.some(other => shares(other) && ['queued', 'running', 'posting'].includes(other.state)
     && other.links.some(link => links.some(mine => mine.threadId === link.threadId)));
   return { links, wait };
+}
+
+// Whether a stream that has gone offline came back: the same streamer is live again for one of its games (a drop and
+// reconnect gives a new stream). Its VOD is then not scanned until the new stream ends too, so it isn't scanned half done.
+export function reconnected(scan, others) {
+  return others.some(other => other.id !== scan.id && other.state === 'live' && sameStreamer(other, scan)
+    && (other.links.length === 0 || other.links.some(link => scan.links.some(mine => mine.threadId === link.threadId))));
 }
 
 // 4271 seconds as '01:11:11', and as Twitch's ?t= value '1h11m11s'.

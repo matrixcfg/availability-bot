@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  reconnected, backupPlan,
   assignGames, clock, durationSeconds, gameText, matchByTime, matchByTitle, normal, readVideoId, resultsHead, retryDelay, series,
   streamOpponent, threadOpponent, titleMatches, twitchTime, uploadLimit, videoUrl, workerApi,
 } from './scoreboards.mjs';
@@ -156,4 +157,16 @@ test('several streamers: the first VOD ready is scanned, the others wait as back
   // a stream for two games keeps the one not posted yet
   const two = { id: 3, links: [{ threadId: 't1' }, { threadId: 't2' }] };
   assert.deepEqual(backupPlan(two, [{ id: 1, state: 'done', links: [{ threadId: 't1', posted: true }] }]).links, [{ threadId: 't2' }]);
+});
+
+test('a reconnect is the rest of the same game: its scan waits for it, and what one posts does not stop the other', () => {
+  const link = { threadId: 't' };
+  const first = { id: 1, userId: 'u', state: 'waiting', links: [link] };
+  const again = { id: 2, userId: 'u', state: 'live', links: [link] };
+  assert.equal(reconnected(first, [first, again]), true);
+  assert.equal(reconnected(first, [first, { ...again, userId: 'other' }]), false);
+  assert.equal(reconnected(first, [first, { ...again, state: 'waiting' }]), false);
+  const done = { id: 1, userId: 'u', state: 'done', links: [{ threadId: 't', posted: true }] };
+  assert.deepEqual(backupPlan({ id: 2, userId: 'u', links: [link] }, [done]).links, [link]);
+  assert.deepEqual(backupPlan({ id: 3, userId: 'x', links: [link] }, [done]).links, []);
 });

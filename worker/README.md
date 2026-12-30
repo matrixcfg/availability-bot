@@ -9,6 +9,10 @@ There are two readers:
   into frames. The model finds the final scoreboards and lobby map cards among the keyframes (one each 2 seconds,
   sent small, in batches). Then, for each game, it picks the clearest of about a dozen full resolution frames with
   nothing over the scoreboard, and reads the score, the player table and the map. Its pick is saved untouched.
+  If the in-match scoreboard is held open as the last round ends, the stream can skip the VICTORY or DEFEAT screen
+  entirely, so the model also finds that scoreboard with a team on 6. It counts as a game only when no end screen
+  follows within 3 minutes, and only if the reading is a final score. Its map comes from the scoreboard's own map tag
+  when there was no lobby card.
 - **The template detector (`detect.py`), without a key.** Ordinary code, free: templates for the screens and digits,
   Tesseract OCR for names and maps.
 

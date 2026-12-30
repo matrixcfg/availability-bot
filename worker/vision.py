@@ -3,7 +3,8 @@
 The API takes images, not video, so the worker cuts the VOD into frames and the model does the rest:
 
 1. Find: every keyframe (one each 2 seconds on Twitch), small, in batches. The model marks the final VICTORY and
-   DEFEAT scoreboards and the private match lobby's map card.
+   DEFEAT scoreboards, the in-match scoreboard with a team on 6 (a stream can miss the end screen when it is held
+   open as the game ends), and the private match lobby's map card.
 2. Pick and read: for each game, about a dozen full resolution frames from while its scoreboard was up, and the last
    lobby frame before it. The model picks the clearest frame with nothing over the scoreboard and reads its score,
    player table and the map. That frame is saved untouched as the game's screenshot.
@@ -95,16 +96,20 @@ List only the frames that are one of these, by number:
 - "victory": a FINAL scoreboard, with the big heading VICTORY and SEARCH AND DESTROY under it, two big team scores
   and the two player tables.
 - "defeat": the same with the big heading DEFEAT.
+- "final_tab": the in-match scoreboard (TIME REMAINING top left, SEARCH AND DESTROY top right, two big team scores in
+  the middle and the two player tables) where one of the two big scores is 6. The game is over then, and a stream
+  sometimes shows only this, with no VICTORY or DEFEAT screen after it. The same scoreboard with neither score at 6 is
+  mid-game: leave it out.
 - "lobby": the private match lobby, showing the map card with the map's name.
 
 A ROUND WIN or ROUND LOSS screen looks like a final scoreboard but is not one: leave it out. So is anything else.
-Count a final scoreboard even if something partly covers it. Leave out every other frame."""
+Count a scoreboard even if something partly covers it. Leave out every other frame."""
 
 FIND_SCHEMA = {
     'type': 'object', 'additionalProperties': False, 'required': ['frames'],
     'properties': {'frames': {'type': 'array', 'items': {
         'type': 'object', 'additionalProperties': False, 'required': ['index', 'kind'],
-        'properties': {'index': {'type': 'integer'}, 'kind': {'type': 'string', 'enum': ['victory', 'defeat', 'lobby']}},
+        'properties': {'index': {'type': 'integer'}, 'kind': {'type': 'string', 'enum': ['victory', 'defeat', 'final_tab', 'lobby']}},
     }}},
 }
 
@@ -127,6 +132,8 @@ def find(images):
 
 READ_PROMPT = """These are frames from a Call of Duty: Modern Warfare Twitch stream, taken a moment apart while one
 Search and Destroy game's FINAL scoreboard was on screen, numbered from 0. A game ends when a team wins 6 rounds.
+The scoreboard is either the end screen, with the big heading VICTORY or DEFEAT, or the in-match scoreboard (TIME
+REMAINING top left) held open as the last round ended, with one team on 6. Some frames may show neither.
 {lobby}
 
 pick: the number of the frame to keep as proof of the result: the scoreboard fully drawn (no numbers still animating
@@ -135,7 +142,8 @@ sharpest of those. null if every frame has something over the scoreboard.
 
 Then read the frame you picked, exactly as shown. Never guess a number you can't see: use null for it.
 - covered: true if even the frame you picked has something over part of the score or the player tables.
-- result: "victory" if the big heading says VICTORY (top left), "defeat" if it says DEFEAT (top right).
+- result: "victory" if the big heading says VICTORY (top left), "defeat" if it says DEFEAT (top right). On the
+  in-match scoreboard: "victory" if the left score is 6, "defeat" if the right one is.
 - us: the big score on the left (our team's). them: the big score on the right.
 - players.us: the left table, top to bottom: the PLAYER name exactly as written, KILLS, PLANTS, DEFUSES. Not the
   SCORE column. players.them: the right table the same way. Only rows with a player.
@@ -172,10 +180,10 @@ def read(frames, lobby, maps):
     listed = ', '.join(maps)
     prompt = READ_PROMPT.replace('{lobby}', 'After them is the lobby from before the game, with its map card.'
                                  if lobby is not None else '')
-    prompt = prompt.replace('{maps}', ('the map name on the lobby map card. It is one of: %s. Give it as spelled '
-                                       'there, or null if it is not one of them.' % listed if listed else
-                                       'the map name on the lobby map card, as written.') if lobby is not None
-                            else 'null (there is no lobby frame).')
+    where = ('the map name on the lobby map card' if lobby is not None else
+             'the small map name under SEARCH AND DESTROY at the top right of the scoreboard, null if none shows')
+    prompt = prompt.replace('{maps}', where + ('. It is one of: %s. Give it as spelled there, or null if it is not '
+                                               'one of them.' % listed if listed else ', as written.'))
     content = [{'type': 'input_text', 'text': prompt}]
     for index, frame in enumerate(frames):
         content += [{'type': 'input_text', 'text': 'Frame %d:' % index}, image(frame, 'original')]

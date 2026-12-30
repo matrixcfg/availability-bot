@@ -500,6 +500,7 @@ FIND_BATCH = 40       # small frames a find request
 FIND_PARALLEL = 4     # find requests at once
 FIND_SIZE = (768, 432)
 PICK_FRAMES = 12      # full resolution frames the model picks a game's screenshot from
+HELD_BEFORE_END = 180  # seconds: an end screen this soon after a held in-match scoreboard is the same game's
 
 
 def scan_with_vision(video, folder, progress, duration):
@@ -520,7 +521,13 @@ def scan_with_vision(video, folder, progress, duration):
         for found in pool.map(find, batches):
             marks += found
     marks.sort()
-    games = group([(at, kind) for at, kind in marks if kind != 'lobby'])
+    games = group([(at, kind) for at, kind in marks if kind in ('victory', 'defeat')])
+    # The in-match scoreboard with a team on 6 is a game only when no end screen follows it: held open as the game
+    # ends, it can be all the stream shows. Its result comes from the reading.
+    for held in group([(at, 'held') for at, kind in marks if kind == 'final_tab']):
+        if not any(held[0] - GAP <= first <= held[1] + HELD_BEFORE_END for first, _, _ in games):
+            games.append(held)
+    games.sort()
     lobbies = [at for at, kind in marks if kind == 'lobby']
     native = _native(video)
     known = known_maps()
@@ -541,16 +548,25 @@ def scan_with_vision(video, folder, progress, duration):
         lobby_at = next((at for at in reversed(lobbies) if previous_end < at < first), None)
         lobby = next((frame for _, frame in _decode(video, native, start=lobby_at, length=0.05, colour=True)), None) \
             if lobby_at is not None else None
+        held = result == 'held'
         try:
             seen = vision.read([frame for _, frame in frames], lobby, known)
         except Exception as error:
+            if held:  # only ever seen on the in-match scoreboard: without a reading it isn't known to be a game
+                continue
             at, frame = frames[len(frames) // 2]
-            found.append(save_game(folder, number, at, frame, {
+            found.append(save_game(folder, len(found) + 1, at, frame, {
                 'result': result, 'us': None, 'them': None, 'map': None, 'players': {'us': [], 'them': []},
                 'reader': vision.MODEL, 'why': ["the scoreboard couldn't be read (%s)" % error]}))
             continue
+        if held:
+            # The result is whichever side is on 6; a misread mid-game scoreboard (no 6 after all) is no game.
+            result = 'victory' if seen['us'] == 6 else 'defeat' if seen['them'] == 6 else None
+            if not result or not final_score(result, seen['us'], seen['them']):
+                continue
+            seen['result'] = result
         at, frame = frames[seen['pick'] if seen['pick'] is not None else len(frames) // 2]
-        found.append(save_game(folder, number, at, frame, checked(seen, result, known, lobby is not None)))
+        found.append(save_game(folder, len(found) + 1, at, frame, checked(seen, result, known, lobby is not None)))
     return found
 
 

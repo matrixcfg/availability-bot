@@ -576,7 +576,7 @@ def checked(seen, found_as, known, had_lobby):
     why = []
     if seen['pick'] is None or seen['covered']:
         # Its notes only here: otherwise they are remarks (styled names, which frame it picked), not doubts.
-        why.append('something covers the scoreboard in every frame%s' % (': ' + seen['notes'].rstrip('. ') if seen['notes'] else ''))
+        why.append('something covers part of the scoreboard in every frame%s' % (': ' + seen['notes'].rstrip('. ') if seen['notes'] else ''))
     result = seen['result'] or found_as
     if seen['result'] and seen['result'] != found_as:
         why.append('first seen as a %s, then read as %s' % (found_as.upper(), seen['result'].upper()))

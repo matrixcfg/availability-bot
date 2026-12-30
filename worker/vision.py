@@ -136,19 +136,21 @@ The scoreboard is either the end screen, with the big heading VICTORY or DEFEAT,
 REMAINING top left) held open as the last round ended, with one team on 6. Some frames may show neither.
 {lobby}
 
-pick: the number of the frame to keep as proof of the result: the scoreboard fully drawn (no numbers still animating
-in), nothing over any part of it (a Windows Start menu, a popup, a notification, an overlay, a fade), and the
-sharpest of those. null if every frame has something over the scoreboard.
+pick: the number of the frame to keep as proof of the result. Always pick one: the frame where the big scores and
+every player row (names and numbers) are fully drawn and readable, nothing hides any of them (a Windows Start menu, a
+popup, a notification, a fade to black), and the sharpest of those. A frame where the player rows are missing,
+faded out or still animating in is never a good pick. If no frame is clear, the one that shows the most.
 
 Then read the frame you picked, exactly as shown. Never guess a number you can't see: use null for it.
-- covered: true if even the frame you picked has something over part of the score or the player tables.
+- covered: true only if something in the frame you picked hides a score, a player name or a number. A small overlay
+  that hides none of them (a voice chat or stream widget at the edge, the FPS counter, a music widget) doesn't count.
 - result: "victory" if the big heading says VICTORY (top left), "defeat" if it says DEFEAT (top right). On the
   in-match scoreboard: "victory" if the left score is 6, "defeat" if the right one is.
 - us: the big score on the left (our team's). them: the big score on the right.
 - players.us: the left table, top to bottom: the PLAYER name exactly as written, KILLS, PLANTS, DEFUSES. Not the
   SCORE column. players.them: the right table the same way. Only rows with a player.
 - map: {maps}
-- notes: only if something covers the scoreboard, what it is, in a few words. Otherwise ""."""
+- notes: only if covered, what hides what, in a few words. Otherwise ""."""
 
 _number = {'type': ['integer', 'null']}
 _player = {

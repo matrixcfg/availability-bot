@@ -16,7 +16,8 @@ There are two readers:
 - **The template detector (`detect.py`), without a key.** Ordinary code, free: templates for the screens and digits,
   Tesseract OCR for names and maps.
 
-Either way, anything doubtful (something over the scoreboard, a score that can't be final, a map not in the list,
+A game needs a team on 6: one whose scores both read clearly with neither at 6 (a game ended early, VICTORY or DEFEAT
+screen or not) isn't posted at all. Either way, anything doubtful (something over the scoreboard, a score that can't be final, a map not in the list,
 an unreadable or impossible number) is posted with a ⚠️ for a leader, and an impossible table gives no bonuses.
 
 **OpenAI cost**, by OpenAI's prices at the time of writing: a 70-minute VOD is about 2,100 keyframes. Finding with

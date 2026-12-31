@@ -483,8 +483,16 @@ def scan(video, folder, progress):
             continue
         at, frame, whole = picked
         game = read_locally(frame, result, scale, whole, map_before(maps, first, games[number - 2][1] if number > 1 else 0))
-        found.append(save_game(folder, number, at, frame, game))
+        if game.pop('early'):
+            continue
+        found.append(save_game(folder, len(found) + 1, at, frame, game))
     return found
+
+
+def ended_early(us, them):
+    """True when both scores were read and neither team got to 6: a game ended early (a forfeit, the host ending
+    it), which isn't a played game. A score that couldn't be read is left for a leader to check instead."""
+    return isinstance(us, int) and isinstance(them, int) and 6 not in (us, them)
 
 
 def save_game(folder, number, at, frame, game):
@@ -565,6 +573,8 @@ def scan_with_vision(video, folder, progress, duration):
             if not result or not final_score(result, seen['us'], seen['them']):
                 continue
             seen['result'] = result
+        elif ended_early(seen['us'], seen['them']):
+            continue
         at, frame = frames[seen['pick'] if seen['pick'] is not None else len(frames) // 2]
         found.append(save_game(folder, len(found) + 1, at, frame, checked(seen, result, known, lobby is not None)))
     return found
@@ -615,6 +625,7 @@ def read_locally(frame, result, scale, whole, name):
     if heading not in ('VICTORY', 'DEFEAT'):
         why.append('heading read as "%s"' % heading)
     (us, us_sure), (them, them_sure) = read_digit(frame, DIGIT_LEFT, scale), read_digit(frame, DIGIT_RIGHT, scale)
+    early = us_sure and them_sure and ended_early(us, them)  # both digits clear, and neither is 6
     winner, loser, loser_sure = (us, them, them_sure) if result == 'victory' else (them, us, us_sure)
     if winner != 6:
         why.append("the winner's score didn't read as 6")
@@ -633,4 +644,5 @@ def read_locally(frame, result, scale, whole, name):
         # A covered table reads as junk (a 164-kill game): give no bonuses from it at all.
         why.append("the player table couldn't be read, so no bonuses were taken from it")
         players = {'us': [], 'them': []}
-    return {'result': result, 'us': us, 'them': them, 'map': name, 'players': players, 'reader': 'detector', 'why': why}
+    return {'result': result, 'us': us, 'them': them, 'map': name, 'players': players, 'reader': 'detector', 'why': why,
+            'early': early}

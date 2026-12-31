@@ -53,13 +53,6 @@ export function matchByTitle(streamTitle, games, at) {
   return near.sort((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at))[0] ?? null;
 }
 
-// For a stream whose title named no game: the one game that started while it was on (or up to 30 minutes before
-// it began). games: those the streamer could have played in. null when there is none, or more than one.
-export function matchByTime({ startedAt, endedAt }, games) {
-  const during = games.filter(game => game.start >= startedAt - 30 * minute && game.start <= endedAt);
-  return during.length === 1 ? during[0] : null;
-}
-
 // Which game each scoreboard belongs to, when one stream was for more than one game (its title changed to the next
 // opponent). found: [{ offset }] in seconds from the VOD start; links: [{ threadId, seenAt }] in the order seen.
 // A scoreboard goes to the last game whose title was up before it; one before any title, to the first game.

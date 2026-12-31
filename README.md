@@ -144,8 +144,8 @@ the worker is the owner's machine.
 1. While the scoreboard channel is live, the bot matches the stream title to a lineup post by the opponent:
    `NØX vs Other Team` matches the post `NØX vs Other Team 12/27 @ 8pm EST`. Case, spaces and punctuation don't
    matter, but `Ø` and `*` do. Only games starting from 6 hours before to 3 hours after count.
-2. If the title names no game, the bot picks the one lineup game the streamer was in that started during the stream,
-   and says it matched by time. If there's more than one, it doesn't guess.
+2. A stream whose title names no game (just `CBL`, say) isn't scanned, even during a lineup game: a leader can scan
+   its VOD with `/scoreboards scan`.
 3. Once the stream has been offline for 2 minutes and Twitch's VOD of it has stopped growing (checked each minute),
    the worker downloads the VOD and finds the final scoreboards, usually starting 3 to 4 minutes after the stream ends.
 4. Progress shows in one message in the lineup post, edited as it goes.

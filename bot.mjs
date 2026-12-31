@@ -18,7 +18,7 @@ import { followUpText, openingText, panelText, ticketName, ticketTextLimit } fro
 import { departed, pickerMenus, playerBlock, platforms, readForm, rosterMessages } from './playerinfo.mjs';
 import { liveMessage, planLive, planSync, readLogin, shownKey, twitchApi } from './twitch.mjs';
 import {
-  assignGames, backupPlan, reconnected, clock, durationSeconds, streamersOf, gameText, matchByTime, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
+  assignGames, backupPlan, reconnected, clock, durationSeconds, streamersOf, gameText, matchByTitle, maxTries, normal, offlineGrace, progressText, readVideoId, resultsHead,
   retryDelay, statusText, threadOpponent, uploadLimit, videoUrl, vodPoll, vodWait, workerApi,
 } from './scoreboards.mjs';
 import { bonusKinds, bonusLine, bonusPresets, claimable, findBonuses, total, whoIs } from './bonuses.mjs';
@@ -1693,7 +1693,7 @@ async function watchGameStreams(streams, now) {
     for (const scan of store.activeScans()) {
       if (scan.guildId !== guildId || scan.userId !== streamer.userId || scan.state !== 'live' || scan.streamId === stream?.id) continue;
       if (!scan.offlineSince) store.updateScan(scan.id, { offlineSince: now });
-      else if (now - scan.offlineSince >= offlineGrace) await streamEnded(scan, streamer);
+      else if (now - scan.offlineSince >= offlineGrace) await streamEnded(scan);
     }
     if (!stream) continue;
     let scan = store.scanByStream(stream.id);
@@ -1710,18 +1710,11 @@ async function watchGameStreams(streams, now) {
   }
 }
 
-// A stream is over: without a game from its title, the one game played while it was on, if there is just one.
-async function streamEnded(scan, streamer) {
-  let { links, matchedBy } = scan;
-  if (!links.length) {
-    const ended = scan.offlineSince;
-    const games = await lineupGames(scan.guildId, ended, { before: ended - scan.startedAt + hour, after: 0, player: streamer.login });
-    const game = matchByTime({ startedAt: scan.startedAt, endedAt: ended }, games);
-    if (game) {
-      links = [{ ...game, seenAt: scan.startedAt }];
-      matchedBy = 'time';
-    }
-  }
+// A stream is over: scanned only if its title named a game. Going by when a game was played scanned streams that
+// weren't for it (one titled just "CBL" during a lineup game), so a stream with no game in its title is left alone;
+// /scoreboards scan does one by hand.
+async function streamEnded(scan) {
+  const { links, matchedBy } = scan;
   if (!links.length) {
     store.updateScan(scan.id, { state: 'ignored' });
     return;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   reconnected, backupPlan,
-  assignGames, clock, durationSeconds, gameText, matchByTime, matchByTitle, normal, readVideoId, resultsHead, retryDelay, series,
+  assignGames, clock, durationSeconds, gameText, matchByTitle, normal, readVideoId, resultsHead, retryDelay, series,
   streamOpponent, threadOpponent, titleMatches, twitchTime, uploadLimit, videoUrl, workerApi,
 } from './scoreboards.mjs';
 
@@ -62,16 +62,6 @@ test('matchByTitle takes the nearest matching game in the window', () => {
   assert.equal(matchByTitle('NØX vs Other Team', games, at)?.threadId, 'now');
   assert.equal(matchByTitle('NØX vs Nobody', games, at), null);
   assert.equal(matchByTitle('NØX vs Other Team', games, at + 8 * hour), null);
-});
-
-test('matchByTime needs exactly one game during the stream', () => {
-  const startedAt = Date.UTC(2026, 11, 27, 0);
-  const endedAt = startedAt + 2 * hour;
-  const one = { threadId: 'a', start: startedAt + 15 * 60000 };
-  const two = { threadId: 'b', start: startedAt + 20 * 60000 };
-  assert.equal(matchByTime({ startedAt, endedAt }, [one])?.threadId, 'a');
-  assert.equal(matchByTime({ startedAt, endedAt }, [one, two]), null);
-  assert.equal(matchByTime({ startedAt, endedAt }, [{ threadId: 'late', start: endedAt + hour }]), null);
 });
 
 test('assignGames splits a stream that was for two games by when each title was up', () => {
